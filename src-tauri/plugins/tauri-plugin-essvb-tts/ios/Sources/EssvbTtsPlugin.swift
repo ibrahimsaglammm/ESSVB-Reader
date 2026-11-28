@@ -182,8 +182,10 @@ private struct CopyContentUriArgs: Decodable {
         }
       }
       let fileName = url.lastPathComponent.isEmpty ? "kitap.epub" : url.lastPathComponent
-      let dst = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "essvb_\(Int(Date().timeIntervalSince1970))_\(fileName)")
+      let stageDir = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "essvb_import_\(Int(Date().timeIntervalSince1970))")
+      try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+      let dst = stageDir.appendingPathComponent(fileName)
       if FileManager.default.fileExists(atPath: dst.path) {
         try? FileManager.default.removeItem(at: dst)
       }

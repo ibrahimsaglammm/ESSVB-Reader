@@ -8,10 +8,10 @@ describe("App integration (GitHub update flow & privacy defaults)", () => {
     setApiBridgeForTests(createBrowserPreviewBridge());
   });
 
-  it("renders Turkish default UI with v0.2.2, checks GitHub releases on startup, and asks user before downloading", async () => {
+  it("renders Turkish default UI with v0.2.3, checks GitHub releases on startup, and asks user before downloading", async () => {
     const bridge = createBrowserPreviewBridge();
     const checkSpy = vi.spyOn(bridge, "checkForUpdates").mockResolvedValue({
-      currentVersion: "0.2.2",
+      currentVersion: "0.2.3",
       latestVersion: "0.3.0",
       updateAvailable: true,
       releaseNotes: "Windows 11, CachyOS, Android APK, iPadOS IPA ve PWA paketleri hazır.",
@@ -44,7 +44,7 @@ describe("App integration (GitHub update flow & privacy defaults)", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("header-version-pill")).toHaveTextContent("0.2.2");
+      expect(screen.getByTestId("header-version-pill")).toHaveTextContent("0.2.3");
       expect(screen.getByTestId("update-available-modal")).toBeInTheDocument();
     });
 
@@ -71,7 +71,7 @@ describe("App integration (GitHub update flow & privacy defaults)", () => {
     // Verify Gemini TTS stays OFF by default while autoUpdateEnabled is ON
     fireEvent.click(screen.getByTestId("nav-about-btn"));
     await waitFor(() => {
-      expect(screen.getByTestId("about-version-text")).toHaveTextContent("0.2.2");
+      expect(screen.getByTestId("about-version-text")).toHaveTextContent("0.2.3");
     });
 
     fireEvent.click(screen.getByTestId("settings-tab-tts"));

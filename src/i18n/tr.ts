@@ -73,8 +73,7 @@ export const tr = {
   bulkSetStatus: "Durumu Değiştir",
   bulkDelete: "Seçilenleri Sil",
   emptyLibraryTitle: "Kütüphanenizde henüz kitap yok",
-  emptyLibraryDesc:
-    "Üstteki düğmelerden .epub dosyası seçebilir, klasörden toplu içe aktarabilir veya pencereye sürükleyip bırakabilirsiniz.",
+  emptyLibraryDesc: "Üstteki düğmeden .epub, .pdf, .docx veya .doc dosyası seçebilirsiniz.",
   metadataModalTitle: "Kitap Bilgilerini Düzenle",
   fieldTitle: "Başlık",
   fieldAuthor: "Yazar",

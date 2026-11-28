@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as pdfjsLib from "pdfjs-dist";
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
+import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist/types/src/display/api";
 import {
   ArrowLeft,
@@ -79,16 +79,18 @@ export function PdfReaderView() {
     settings.readerLayoutMode === "paginated-2" &&
     (typeof window === "undefined" || window.innerWidth >= 760);
 
+  const activeBookId = activeBook?.id ?? null;
+
   // Load raw PDF document bytes cleanly offline via bundled pdfjs-dist worker
   useEffect(() => {
-    if (!activeBook) return;
+    if (!activeBookId) return;
     let cancelled = false;
     let loadedDoc: PDFDocumentProxy | null = null;
     setLoading(true);
     setLoadError(null);
 
     void getApiBridge()
-      .getBookFileBase64(activeBook.id)
+      .getBookFileBase64(activeBookId)
       .then(async (b64) => {
         if (cancelled) return;
         const data = decodeBase64ToUint8Array(b64);
@@ -99,10 +101,8 @@ export function PdfReaderView() {
           return;
         }
         loadedDoc = doc;
-        const initialPage = Math.max(
-          1,
-          Math.min(doc.numPages, (activeBook.lastPageIndex ?? 0) + 1),
-        );
+        const savedIdx = useAppStore.getState().activeBook?.lastPageIndex ?? 0;
+        const initialPage = Math.max(1, Math.min(doc.numPages, savedIdx + 1));
         setPdfDoc(doc);
         setNumPages(doc.numPages);
         setCurrentPage(initialPage);
@@ -123,17 +123,17 @@ export function PdfReaderView() {
         void loadedDoc.loadingTask.destroy();
       }
     };
-  }, [activeBook]);
+  }, [activeBookId]);
 
   const persistPageNow = useCallback(
     (page: number, total: number) => {
-      if (!activeBook) return;
+      if (!activeBookId) return;
       const safePage = Math.max(1, Math.min(total, page));
       const idx = safePage - 1;
       const ratio = total > 1 ? idx / (total - 1) : 0;
       void saveReaderProgress(0, ratio, idx, 0);
     },
-    [activeBook, saveReaderProgress],
+    [activeBookId, saveReaderProgress],
   );
 
   // Save on hide/unload/unmount

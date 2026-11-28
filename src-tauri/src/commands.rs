@@ -120,7 +120,14 @@ pub async fn import_epub_files(
     let mut summary = tokio::task::spawn_blocking(move || {
         let out = db.import_epub_paths(&resolved_paths);
         for tmp in staged_temps {
-            let _ = std::fs::remove_file(tmp);
+            let _ = std::fs::remove_file(&tmp);
+            if let Some(parent) = tmp.parent() {
+                if let Some(name) = parent.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("essvb_import_") || name.starts_with("essvb_") {
+                        let _ = std::fs::remove_dir(parent);
+                    }
+                }
+            }
         }
         out
     })

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::process::Command;
 use std::time::Duration;
 
@@ -932,8 +933,8 @@ mod tests {
     }
 
     #[test]
-    fn reports_version_0_2_2() {
+    fn reports_version_0_2_3() {
         let info = get_app_version_info(false);
-        assert_eq!(info.version, "0.2.2");
+        assert_eq!(info.version, "0.2.3");
     }
 }

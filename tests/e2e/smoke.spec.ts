@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("ESSVB-Reader smoke test: zero external network, Turkish default, sandboxed reader, v0.2.2", async ({
+test("ESSVB-Reader smoke test: zero external network, Turkish default, sandboxed reader, v0.2.3", async ({
   page,
 }) => {
   const externalRequests: string[] = [];
@@ -18,8 +18,8 @@ test("ESSVB-Reader smoke test: zero external network, Turkish default, sandboxed
 
   await page.goto("/", { waitUntil: "networkidle" });
 
-  // 1. Default Turkish UI & v0.2.2 version badge + offline startup update prompt + PWA manifest
-  await expect(page.getByTestId("header-version-pill")).toContainText("0.2.2");
+  // 1. Default Turkish UI & v0.2.3 version badge + offline startup update prompt + PWA manifest
+  await expect(page.getByTestId("header-version-pill")).toContainText("0.2.3");
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute(
     "href",
     "./manifest.webmanifest",
@@ -51,7 +51,7 @@ test("ESSVB-Reader smoke test: zero external network, Turkish default, sandboxed
   expect(cspContent).toContain("script-src 'none'");
   expect(cspContent).toContain("connect-src 'none'");
 
-  // 4. Verify 2-page toggle, separate Reading & TTS badges, floating panel, multi-tab bar, and Settings v0.2.2
+  // 4. Verify 2-page toggle, separate Reading & TTS badges, floating panel, multi-tab bar, and Settings v0.2.3
   await expect(page.getByTestId("book-tabbar")).toBeVisible();
   await expect(page.getByTestId("reading-page-badge")).toBeVisible();
   await expect(page.getByTestId("tts-page-badge")).toBeVisible();
@@ -64,7 +64,7 @@ test("ESSVB-Reader smoke test: zero external network, Turkish default, sandboxed
   await expect(page.getByTestId("layout-mode-btn")).toContainText("Dikey Akış");
 
   await page.getByTestId("nav-about-btn").click();
-  await expect(page.getByTestId("about-version-text")).toContainText("0.2.2");
+  await expect(page.getByTestId("about-version-text")).toContainText("0.2.3");
 
   await page.getByTestId("settings-tab-themes").click();
   await page.getByTestId("theme-preset-select").selectOption("sepia");

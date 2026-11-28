@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { translate } from "../../i18n";
-import { isTauriRuntime } from "../../services/tauriBridge";
+import { isDesktopTauri, isMobileDevice, isTauriRuntime } from "../../services/tauriBridge";
 import { useAppStore } from "../../store/useAppStore";
 import type { BookDto, BookFilterQuery, ReadingStatus } from "../../types/models";
 import { MetadataModal } from "./MetadataModal";
@@ -506,10 +506,12 @@ export function LibraryView() {
             {translate(lang, "openBookFiles")}
           </button>
 
-          <button type="button" onClick={() => void importWithFolderDialog()}>
-            <FolderPlus size={15} aria-hidden="true" />
-            {translate(lang, "openBookFolder")}
-          </button>
+          {!isMobileDevice() && (
+            <button type="button" onClick={() => void importWithFolderDialog()}>
+              <FolderPlus size={15} aria-hidden="true" />
+              {translate(lang, "openBookFolder")}
+            </button>
+          )}
         </div>
 
         {nativeFileDragOver && (
@@ -618,7 +620,7 @@ export function LibraryView() {
                       onChange={toggleSelectAllBooks}
                     />
                   </th>
-                  <th style={{ width: "28px" }} aria-label="Sürükle" />
+                  <th className="col-drag-handle" style={{ width: "28px" }} aria-label="Sürükle" />
                   {settings.showCoverThumbnails && <th style={{ width: "44px" }} />}
                   <th>{translate(lang, "colTitle")}</th>
                   <th>{translate(lang, "colAuthor")}</th>
@@ -639,7 +641,7 @@ export function LibraryView() {
                     onDragStart={(e) => handleBookDragStart(e, book.id)}
                     data-testid={`book-row-${book.id}`}
                   >
-                    <td>
+                    <td className="col-check">
                       <input
                         type="checkbox"
                         aria-label={book.title}
@@ -647,7 +649,7 @@ export function LibraryView() {
                         onChange={() => toggleSelectBook(book.id)}
                       />
                     </td>
-                    <td>
+                    <td className="col-drag-handle">
                       <span
                         title={translate(lang, "shelfDropHint")}
                         style={{ cursor: "grab", display: "inline-flex" }}
@@ -662,7 +664,7 @@ export function LibraryView() {
                       </span>
                     </td>
                     {settings.showCoverThumbnails && (
-                      <td>
+                      <td className="col-cover">
                         {book.coverDataUrl ? (
                           <img className="thumb-mini" src={book.coverDataUrl} alt="" />
                         ) : (
@@ -670,7 +672,7 @@ export function LibraryView() {
                         )}
                       </td>
                     )}
-                    <td>
+                    <td className="col-title">
                       <button
                         type="button"
                         style={{
@@ -686,7 +688,7 @@ export function LibraryView() {
                         {book.title}
                       </button>
                     </td>
-                    <td>{book.author}</td>
+                    <td className="col-author">{book.author}</td>
                     <td className="col-hide-mobile">{book.series || "—"}</td>
                     <td className="col-hide-mobile">{book.genre || "—"}</td>
                     <td className="col-hide-mobile">
@@ -722,11 +724,11 @@ export function LibraryView() {
                         ))}
                       </div>
                     </td>
-                    <td>
+                    <td className="col-status">
                       <span className="status-badge">{statusLabel(book.readingStatus)}</span>
                     </td>
-                    <td>{Math.round(book.progressPercent)}%</td>
-                    <td>
+                    <td className="col-progress">{Math.round(book.progressPercent)}%</td>
+                    <td className="col-actions">
                       <div style={{ display: "flex", gap: "4px" }}>
                         <button
                           type="button"
@@ -737,7 +739,7 @@ export function LibraryView() {
                         >
                           <BookOpen size={14} />
                         </button>
-                        {isTauriRuntime() && (
+                        {isDesktopTauri() && (
                           <button
                             type="button"
                             className="icon-btn"

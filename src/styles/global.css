@@ -1043,16 +1043,30 @@ textarea {
 
 @media (max-width: 760px) {
   .hide-on-phone,
-  .col-hide-mobile {
+  .col-hide-mobile,
+  .col-drag-handle,
+  .page-turn-edge-btn {
     display: none !important;
   }
 
   .top-nav {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .brand-group {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
     gap: 8px;
   }
 
   .brand-title {
     font-size: 15px;
+    white-space: nowrap;
   }
 
   .version-pill {
@@ -1065,12 +1079,96 @@ textarea {
     width: 100%;
     overflow-x: auto;
     flex-wrap: nowrap;
+    display: flex;
+    gap: 6px;
+    padding-bottom: 2px;
   }
 
   .nav-tabs button {
+    flex-shrink: 0;
     white-space: nowrap;
     padding: 6px 10px;
     font-size: 12px;
+  }
+
+  .book-table {
+    display: block;
+    width: 100%;
+  }
+
+  .book-table thead {
+    display: none;
+  }
+
+  .book-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 8px 10px;
+  }
+
+  .book-table tr {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    gap: 6px 10px;
+    align-items: center;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  }
+
+  .book-table td {
+    border: none !important;
+    padding: 0 !important;
+  }
+
+  .book-table td.col-check {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .book-table td.col-cover {
+    grid-column: 1;
+    grid-row: 2 / span 2;
+  }
+
+  .book-table td.col-title {
+    grid-column: 2 / 4;
+    grid-row: 1;
+    font-weight: 600;
+    min-width: 0;
+  }
+
+  .book-table td.col-title button {
+    word-break: break-word;
+  }
+
+  .book-table td.col-author {
+    grid-column: 2;
+    grid-row: 2;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .book-table td.col-progress {
+    grid-column: 3;
+    grid-row: 2;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: right;
+  }
+
+  .book-table td.col-status {
+    grid-column: 2;
+    grid-row: 3;
+  }
+
+  .book-table td.col-actions {
+    grid-column: 3;
+    grid-row: 3;
+    justify-self: end;
   }
 
   .update-banner {

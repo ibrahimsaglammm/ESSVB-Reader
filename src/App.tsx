@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { BookOpen, ExternalLink, Info, Library, NotebookPen, Settings, X } from "lucide-react";
 import { translate } from "./i18n";
-import { isTauriRuntime } from "./services/tauriBridge";
+import { isDesktopTauri } from "./services/tauriBridge";
 import { useAppStore } from "./store/useAppStore";
 import { UpdatePromptBanner } from "./components/common/UpdatePromptBanner";
 import { UpdateAvailableModal } from "./components/common/UpdateAvailableModal";
@@ -39,7 +39,7 @@ export function App() {
   const openBookInNewWindow = useAppStore((s) => s.openBookInNewWindow);
 
   const lang = settings.language;
-  const version = versionInfo?.version ?? "0.2.2";
+  const version = versionInfo?.version ?? "0.2.3";
 
   useEffect(() => {
     void initialize();
@@ -217,7 +217,7 @@ export function App() {
                   <BookOpen size={13} aria-hidden="true" />
                   <span>{tab.title}</span>
                 </button>
-                {isTauriRuntime() && (
+                {isDesktopTauri() && (
                   <button
                     type="button"
                     className="book-tab-action"
@@ -248,7 +248,7 @@ export function App() {
         </div>
       )}
 
-      <UpdatePromptBanner />
+      {activeView !== "reader" && <UpdatePromptBanner />}
 
       <main className="main-body">
         {activeView === "library" && <LibraryView />}

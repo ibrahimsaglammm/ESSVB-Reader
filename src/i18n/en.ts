@@ -75,8 +75,7 @@ export const en: Record<TranslationKey, string> = {
   bulkSetStatus: "Set Status",
   bulkDelete: "Delete Selected",
   emptyLibraryTitle: "Your library is empty",
-  emptyLibraryDesc:
-    "Use the buttons above to add .epub files, batch import a folder, or drop EPUB files into this window.",
+  emptyLibraryDesc: "Use the button above to add .epub, .pdf, .docx, or .doc files.",
   metadataModalTitle: "Edit Book Metadata",
   fieldTitle: "Title",
   fieldAuthor: "Author",

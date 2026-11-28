@@ -3,6 +3,9 @@ dist/
 dist-packages/
 src-tauri/target/
 src-tauri/plugins/*/target/
+src-tauri/plugins/*/android/build/
+src-tauri/plugins/*/android/.tauri/
+src-tauri/plugins/*/android/.gradle/
 src-tauri/gen/android/
 src-tauri/gen/apple/
 playwright-report/

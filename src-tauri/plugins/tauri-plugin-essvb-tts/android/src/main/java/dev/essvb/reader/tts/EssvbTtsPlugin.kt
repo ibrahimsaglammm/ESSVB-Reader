@@ -13,7 +13,11 @@ import android.speech.tts.Voice
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import android.view.View
 import android.webkit.MimeTypeMap
+import android.webkit.WebView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -64,6 +68,21 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
     @Volatile
     private var mediaSession: MediaSessionCompat? = null
 
+    override fun load(webView: WebView) {
+        super.load(webView)
+        mainHandler.post {
+            val contentView = activity.findViewById<View>(android.R.id.content) ?: return@post
+            ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, insets ->
+                val bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+            }
+            ViewCompat.requestApplyInsets(contentView)
+        }
+    }
+
     private fun resolvePendingAsStopped() {
         val prev = pendingInvoke.getAndSet(null) ?: return
         val res = JSObject()
@@ -107,7 +126,7 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
                                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                     .build()
                             )
-                            val trLocale = Locale("tr", "TR")
+                            val trLocale = Locale.forLanguageTag("tr-TR")
                             val langRes = instance.setLanguage(trLocale)
                             if (langRes != TextToSpeech.LANG_MISSING_DATA &&
                                 langRes != TextToSpeech.LANG_NOT_SUPPORTED
@@ -295,7 +314,10 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
                 .trim()
                 .ifBlank { "kitap-${System.currentTimeMillis()}.epub" }
 
-            val cacheFile = File(activity.cacheDir, "essvb_import_${System.currentTimeMillis()}_$safeName")
+            val stageDir = File(activity.cacheDir, "essvb_import_${System.currentTimeMillis()}").apply {
+                mkdirs()
+            }
+            val cacheFile = File(stageDir, safeName)
             var totalBytes = 0L
             val maxBytes = 150L * 1024L * 1024L
 
