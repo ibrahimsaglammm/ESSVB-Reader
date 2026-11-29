@@ -158,8 +158,25 @@ pub fn export_notes_markdown(
             item.color
         ));
         md.push_str(&format!("> {}\n\n", item.quote_text.replace('\n', "\n> ")));
-        if !item.note_text.is_empty() {
-            md.push_str(&format!("**Not:** {}\n\n", item.note_text));
+        if !item.note_text.trim().is_empty() {
+            let parts: Vec<&str> = item
+                .note_text
+                .split("\n---ESSVB_NOTE---\n")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.len() <= 1 {
+                md.push_str(&format!(
+                    "**Not:** {}\n\n",
+                    parts.first().copied().unwrap_or("")
+                ));
+            } else {
+                md.push_str("**Notlar:**\n\n");
+                for p in parts {
+                    md.push_str(&format!("- {}\n", p));
+                }
+                md.push('\n');
+            }
         }
         md.push_str(&format!("*Tarih:* `{}`\n\n---\n\n", item.updated_at));
     }

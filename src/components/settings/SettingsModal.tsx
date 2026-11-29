@@ -3,6 +3,7 @@ import { Download, KeyRound, RefreshCw, ShieldCheck, Trash2, Upload, X } from "l
 import { translate } from "../../i18n";
 import { useAppStore, type SettingsTab } from "../../store/useAppStore";
 import type { AppLanguage, AppSettings, ThemePreset, TtsProviderId } from "../../types/models";
+import { TtsDependencyAlertBox } from "../reader/TtsDependencyAlertBox";
 
 export function SettingsModal() {
   const settingsOpen = useAppStore((s) => s.settingsOpen);
@@ -11,6 +12,9 @@ export function SettingsModal() {
   const versionInfo = useAppStore((s) => s.versionInfo);
   const geminiKeySaved = useAppStore((s) => s.geminiKeySaved);
   const ttsStatuses = useAppStore((s) => s.ttsStatuses);
+  const offlineVoicePacks = useAppStore((s) => s.offlineVoicePacks);
+  const ttsDownloadingPackId = useAppStore((s) => s.ttsDownloadingPackId);
+  const ttsInstallProgress = useAppStore((s) => s.ttsInstallProgress);
   const ttsCacheStats = useAppStore((s) => s.ttsCacheStats);
   const ollamaModels = useAppStore((s) => s.ollamaModels);
   const updateChecking = useAppStore((s) => s.updateChecking);
@@ -21,6 +25,9 @@ export function SettingsModal() {
   const closeSettings = useAppStore((s) => s.closeSettings);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const refreshTtsStatuses = useAppStore((s) => s.refreshTtsStatuses);
+  const checkTtsDependencies = useAppStore((s) => s.checkTtsDependencies);
+  const downloadOfflineVoicePack = useAppStore((s) => s.downloadOfflineVoicePack);
+  const deleteOfflineVoicePack = useAppStore((s) => s.deleteOfflineVoicePack);
   const fetchOllamaModels = useAppStore((s) => s.fetchOllamaModels);
   const saveGeminiKey = useAppStore((s) => s.saveGeminiKey);
   const deleteGeminiKey = useAppStore((s) => s.deleteGeminiKey);
@@ -43,7 +50,7 @@ export function SettingsModal() {
     { id: "about", label: translate(lang, "tabAbout") },
   ];
 
-  const version = versionInfo?.version ?? "0.2.3";
+  const version = versionInfo?.version ?? "0.3.1";
   const stage =
     lang === "tr"
       ? (versionInfo?.stageTr ?? "Hazırlık Aşaması (Ön Sürüm)")
@@ -249,9 +256,12 @@ export function SettingsModal() {
                 <select
                   id="set-tts-provider"
                   value={settings.ttsProvider}
-                  onChange={(e) =>
-                    void updateSettings({ ttsProvider: e.target.value as TtsProviderId })
-                  }
+                  onChange={(e) => {
+                    const nextProv = e.target.value as TtsProviderId;
+                    void updateSettings({ ttsProvider: nextProv }).then(() =>
+                      checkTtsDependencies(nextProv),
+                    );
+                  }}
                   data-testid="tts-provider-select"
                 >
                   <option value="local">{translate(lang, "ttsLocalLabel")}</option>
@@ -260,6 +270,87 @@ export function SettingsModal() {
                   <option value="ollama">{translate(lang, "ttsOllamaLabel")}</option>
                   <option value="gemini">{translate(lang, "ttsGeminiLabel")}</option>
                 </select>
+              </div>
+
+              <TtsDependencyAlertBox />
+
+              <div className="alert-box">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <strong>Çevrimdışı Nöral Türkçe Sesler (Piper ONNX — Tek Tuşla Kur)</strong>
+                  <button
+                    type="button"
+                    onClick={() => void checkTtsDependencies("piper")}
+                  >
+                    <RefreshCw size={13} />
+                    Bağımlılık Kontrolü
+                  </button>
+                </div>
+                {ttsInstallProgress && (
+                  <div className="tts-dep-progress-wrap" style={{ marginTop: "8px" }}>
+                    <div className="tts-dep-progress-meta">
+                      <span>{ttsInstallProgress.message}</span>
+                      <strong>%{ttsInstallProgress.percent}</strong>
+                    </div>
+                    <div className="tts-dep-progress-track">
+                      <div
+                        className="tts-dep-progress-fill"
+                        style={{ width: `${Math.max(4, Math.min(100, ttsInstallProgress.percent))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "8px" }}>
+                  {offlineVoicePacks.map((pack) => (
+                    <div
+                      key={pack.id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "8px",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div>
+                        <strong style={{ fontSize: "13px" }}>{pack.name}</strong>
+                        <div style={{ fontSize: "11px", color: "var(--muted)" }}>
+                          ~{pack.sizeMb} MB · {pack.installed ? "Kurulu" : "Kurulu değil"}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: "6px" }}>
+                        {pack.installed ? (
+                          <>
+                            <button
+                              type="button"
+                              className={settings.ttsProvider === "piper" && settings.piperVoiceId === pack.id ? "primary" : ""}
+                              onClick={() => void updateSettings({ ttsProvider: "piper", piperVoiceId: pack.id })}
+                            >
+                              Kullan
+                            </button>
+                            <button
+                              type="button"
+                              className="danger"
+                              onClick={() => void deleteOfflineVoicePack(pack.id)}
+                              aria-label="Ses paketini sil"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="primary"
+                            disabled={ttsDownloadingPackId === pack.id}
+                            onClick={() => void downloadOfflineVoicePack(pack.id)}
+                          >
+                            <Download size={13} />
+                            {ttsDownloadingPackId === pack.id ? "Kuruluyor..." : "Tek Tuşla İndir & Kur"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               {settings.ttsProvider === "edge" && (

@@ -25,7 +25,8 @@ private struct CopyContentUriArgs: Decodable {
 @objc public class EssvbTtsPlugin: Plugin, AVSpeechSynthesizerDelegate {
   private let synthesizer = AVSpeechSynthesizer()
   private let queue = DispatchQueue(label: "dev.essvb.reader.tts.serial")
-  private var pendingInvoke: Invoke?
+  private var activeUtteranceId: String?
+  private var utteranceSeq: Int = 0
   private weak var webViewRef: WKWebView?
   private var currentVoiceName = "iOS AVSpeechSynthesizer (Türkçe)"
   private var lastSpokenOffset = 0
@@ -134,17 +135,35 @@ private struct CopyContentUriArgs: Decodable {
     return AVSpeechSynthesisVoice(language: prefix == "en" ? "en-US" : "tr-TR")
   }
 
-  private func finishPending(status: String, charOffset: Int = 0) {
-    var toResolve: Invoke?
+  private func emitUtteranceEvent(
+    utteranceId: String?,
+    status: String,
+    charOffset: Int = 0
+  ) {
+    guard let uid = utteranceId else { return }
+    var shouldEmit = false
     queue.sync {
-      toResolve = pendingInvoke
-      pendingInvoke = nil
+      if activeUtteranceId == uid {
+        activeUtteranceId = nil
+        shouldEmit = true
+      }
     }
-    toResolve?.resolve([
+    if !shouldEmit { return }
+    let payload: [String: Any] = [
+      "utteranceId": uid,
       "status": status,
-      "voiceName": currentVoiceName,
       "charOffset": charOffset,
-    ])
+    ]
+    guard
+      let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []),
+      let jsonStr = String(data: jsonData, encoding: .utf8)
+    else { return }
+    DispatchQueue.main.async { [weak self] in
+      self?.webViewRef?.evaluateJavaScript(
+        "window.dispatchEvent(new CustomEvent('essvb-tts-utterance',{detail:\(jsonStr)}));",
+        completionHandler: nil
+      )
+    }
   }
 
   @objc public func get_info(_ invoke: Invoke) {
@@ -202,19 +221,22 @@ private struct CopyContentUriArgs: Decodable {
           "status": "done",
           "voiceName": currentVoiceName,
           "charOffset": 0,
+          "utteranceId": "",
         ])
         return
       }
 
       configureAudioSession()
-      finishPending(status: "stopped")
       lastSpokenOffset = 0
       if synthesizer.isSpeaking {
         synthesizer.stopSpeaking(at: .immediate)
       }
 
+      var uid = ""
       queue.sync {
-        pendingInvoke = invoke
+        utteranceSeq += 1
+        uid = "essvb-ios-\(utteranceSeq)"
+        activeUtteranceId = uid
       }
 
       let utterance = AVSpeechUtterance(string: trimmed)
@@ -226,14 +248,23 @@ private struct CopyContentUriArgs: Decodable {
         AVSpeechUtteranceMaximumSpeechRate
       )
       synthesizer.speak(utterance)
+      invoke.resolve([
+        "status": "started",
+        "voiceName": currentVoiceName,
+        "charOffset": 0,
+        "utteranceId": uid,
+      ])
     } catch {
       invoke.reject(error.localizedDescription)
     }
   }
 
   @objc public func pause(_ invoke: Invoke) {
-    if synthesizer.isSpeaking {
-      synthesizer.pauseSpeaking(at: .word)
+    queue.sync {
+      activeUtteranceId = nil
+    }
+    if synthesizer.isSpeaking || synthesizer.isPaused {
+      synthesizer.stopSpeaking(at: .immediate)
     }
     invoke.resolve()
   }
@@ -246,10 +277,12 @@ private struct CopyContentUriArgs: Decodable {
   }
 
   @objc public func stop(_ invoke: Invoke) {
+    queue.sync {
+      activeUtteranceId = nil
+    }
     if synthesizer.isSpeaking || synthesizer.isPaused {
       synthesizer.stopSpeaking(at: .immediate)
     }
-    finishPending(status: "stopped")
     invoke.resolve()
   }
 
@@ -283,14 +316,22 @@ private struct CopyContentUriArgs: Decodable {
     _ synthesizer: AVSpeechSynthesizer,
     didFinish utterance: AVSpeechUtterance
   ) {
-    finishPending(status: "done", charOffset: 0)
+    var uid: String?
+    queue.sync {
+      uid = activeUtteranceId
+    }
+    emitUtteranceEvent(utteranceId: uid, status: "done", charOffset: 0)
   }
 
   @objc public func speechSynthesizer(
     _ synthesizer: AVSpeechSynthesizer,
     didCancel utterance: AVSpeechUtterance
   ) {
-    finishPending(status: "stopped", charOffset: lastSpokenOffset)
+    var uid: String?
+    queue.sync {
+      uid = activeUtteranceId
+    }
+    emitUtteranceEvent(utteranceId: uid, status: "stopped", charOffset: lastSpokenOffset)
   }
 
   @objc public func copy_content_uri(_ invoke: Invoke) {

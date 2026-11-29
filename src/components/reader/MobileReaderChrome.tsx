@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Crosshair,
   Headphones,
   Highlighter,
   Languages,
@@ -44,6 +45,8 @@ interface MobileReaderChromeProps {
   onChangePdfZoom?: (z: number) => void;
   currentPage: number;
   totalPages: number;
+  canGoPrevPage?: boolean;
+  canGoNextPage?: boolean;
   isBookmarked: boolean;
   canHistoryBack: boolean;
   canHistoryForward: boolean;
@@ -63,6 +66,7 @@ interface MobileReaderChromeProps {
   onJumpToPage: (page: number) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onOpenTeleprompter: () => void;
+  onJumpToTtsSentence?: () => void;
   onTtsPlayPause: () => void;
   onTtsPrev: () => void;
   onTtsNext: () => void;
@@ -82,6 +86,8 @@ export function MobileReaderChrome({
   onChangePdfZoom,
   currentPage,
   totalPages,
+  canGoPrevPage,
+  canGoNextPage,
   isBookmarked,
   canHistoryBack,
   canHistoryForward,
@@ -101,6 +107,7 @@ export function MobileReaderChrome({
   onJumpToPage,
   onUpdateSettings,
   onOpenTeleprompter,
+  onJumpToTtsSentence,
   onTtsPlayPause,
   onTtsPrev,
   onTtsNext,
@@ -217,6 +224,18 @@ export function MobileReaderChrome({
           </button>
 
           <div className="mobile-mini-controls">
+            {onJumpToTtsSentence && (
+              <button
+                type="button"
+                className="mobile-mini-icon-btn"
+                onClick={onJumpToTtsSentence}
+                aria-label="Okunan cümleye git"
+                title="Okunan cümleye git"
+                data-testid="mobile-jump-sentence-btn"
+              >
+                <Crosshair size={17} />
+              </button>
+            )}
             <button
               type="button"
               className="mobile-mini-icon-btn"
@@ -457,7 +476,7 @@ export function MobileReaderChrome({
               </button>
               <button
                 type="button"
-                disabled={currentPage <= 1}
+                disabled={!(canGoPrevPage ?? currentPage > 1)}
                 onClick={onPrevPage}
                 aria-label={translate(lang, "prevPageBtn")}
               >
@@ -481,7 +500,7 @@ export function MobileReaderChrome({
               </button>
               <button
                 type="button"
-                disabled={currentPage >= totalPages}
+                disabled={!(canGoNextPage ?? currentPage < totalPages)}
                 onClick={onNextPage}
                 aria-label={translate(lang, "nextPageBtn")}
               >

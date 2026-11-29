@@ -1131,7 +1131,7 @@ impl LibraryDb {
                     a.created_at, a.updated_at
              FROM annotations a
              INNER JOIN books b ON b.id = a.book_id
-             ORDER BY a.created_at DESC",
+             ORDER BY b.title COLLATE NOCASE ASC, a.spine_index ASC, a.start_offset ASC, a.end_offset ASC, a.created_at ASC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(AnnotationDto {
@@ -1516,5 +1516,48 @@ mod tests {
             assert_eq!(validate_highlight_color(color).unwrap(), color);
         }
         assert!(validate_highlight_color("invalid").is_err());
+
+        // Annotations must sort strictly by spine_index ASC, start_offset ASC (not creation time)
+        db.create_annotation(CreateAnnotationInput {
+            book_id: id.clone(),
+            spine_index: 2,
+            chapter_title: "Bölüm 3".into(),
+            quote_text: "Üçüncü bölüm alıntısı".into(),
+            note_text: String::new(),
+            color: "red".into(),
+            highlight_style: "solid".into(),
+            start_offset: 120,
+            end_offset: 145,
+        })
+        .unwrap();
+        db.create_annotation(CreateAnnotationInput {
+            book_id: id.clone(),
+            spine_index: 0,
+            chapter_title: "Bölüm 1".into(),
+            quote_text: "İkinci cümle".into(),
+            note_text: String::new(),
+            color: "yellow".into(),
+            highlight_style: "solid".into(),
+            start_offset: 300,
+            end_offset: 320,
+        })
+        .unwrap();
+        db.create_annotation(CreateAnnotationInput {
+            book_id: id.clone(),
+            spine_index: 0,
+            chapter_title: "Bölüm 1".into(),
+            quote_text: "Birinci cümle".into(),
+            note_text: String::new(),
+            color: "green".into(),
+            highlight_style: "solid".into(),
+            start_offset: 40,
+            end_offset: 58,
+        })
+        .unwrap();
+        let ordered = db.list_annotations(Some(&id), None).unwrap();
+        assert_eq!(ordered.len(), 3);
+        assert_eq!(ordered[0].quote_text, "Birinci cümle");
+        assert_eq!(ordered[1].quote_text, "İkinci cümle");
+        assert_eq!(ordered[2].quote_text, "Üçüncü bölüm alıntısı");
     }
 }

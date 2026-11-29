@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Crosshair,
   Download,
   Gauge,
   Moon,
@@ -20,6 +21,7 @@ import {
 import { isMobileDevice } from "../../services/tauriBridge";
 import { useAppStore } from "../../store/useAppStore";
 import type { TtsProviderId, TtsVoiceInfo } from "../../types/models";
+import { TtsDependencyAlertBox } from "./TtsDependencyAlertBox";
 
 interface TtsTeleprompterModalProps {
   open: boolean;
@@ -67,6 +69,7 @@ export function TtsTeleprompterModal({
   const ttsVoices = useAppStore((s) => s.ttsVoices);
   const offlineVoicePacks = useAppStore((s) => s.offlineVoicePacks);
   const ttsDownloadingPackId = useAppStore((s) => s.ttsDownloadingPackId);
+  const ttsInstallProgress = useAppStore((s) => s.ttsInstallProgress);
   const ttsPrefetchingChapter = useAppStore((s) => s.ttsPrefetchingChapter);
   const ttsCacheStats = useAppStore((s) => s.ttsCacheStats);
 
@@ -265,6 +268,19 @@ export function TtsTeleprompterModal({
             <button
               type="button"
               className="teleprompter-close-btn"
+              onClick={() => {
+                void jumpVisualToTtsLocation();
+                onClose();
+              }}
+              aria-label="Okunan cümleye git"
+              title="Okunan cümleye git"
+              data-testid="teleprompter-jump-sentence-btn"
+            >
+              <Crosshair size={16} />
+            </button>
+            <button
+              type="button"
+              className="teleprompter-close-btn"
               onClick={onClose}
               aria-label="Kapat"
               data-testid="teleprompter-close-btn"
@@ -273,6 +289,15 @@ export function TtsTeleprompterModal({
             </button>
           </div>
         </div>
+
+        <TtsDependencyAlertBox
+          compact
+          onRetryPlay={() => void resumeOrStartTtsFromSaved()}
+          onOpenSettings={() => {
+            onClose();
+            openSettings("tts");
+          }}
+        />
 
         {/* Synchronized Scrolling Teleprompter Feed (Screenshot 3) */}
         <div
@@ -638,6 +663,20 @@ export function TtsTeleprompterModal({
             <div style={{ fontSize: "12px", fontWeight: 600, marginTop: "4px" }}>
               İndirilebilir Türkçe Nöral Ses Paketleri (Piper ONNX):
             </div>
+            {ttsInstallProgress && (
+              <div className="tts-dep-progress-wrap" data-testid="teleprompter-install-progress">
+                <div className="tts-dep-progress-meta">
+                  <span>{ttsInstallProgress.message}</span>
+                  <strong>%{ttsInstallProgress.percent}</strong>
+                </div>
+                <div className="tts-dep-progress-track">
+                  <div
+                    className="tts-dep-progress-fill"
+                    style={{ width: `${Math.max(4, Math.min(100, ttsInstallProgress.percent))}%` }}
+                  />
+                </div>
+              </div>
+            )}
             {offlineVoicePacks.map((pack) => (
               <div
                 key={pack.id}

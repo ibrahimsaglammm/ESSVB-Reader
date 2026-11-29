@@ -33,6 +33,9 @@ import type {
   TextChunk,
   TocItem,
   TtsCacheStats,
+  TtsDependencyReport,
+  TtsInstallProgress,
+  TtsProviderId,
   TtsProviderStatus,
   TtsSynthesisResponse,
   TtsVoiceInfo,
@@ -68,9 +71,10 @@ export interface MobileTtsVoiceDto {
 }
 
 export interface MobileTtsSpeakResult {
-  status: "done" | "stopped" | "paused";
+  status: "started" | "done" | "stopped" | "paused";
   voiceName: string;
   charOffset?: number;
+  utteranceId?: string;
 }
 
 export interface ApiBridge {
@@ -148,6 +152,12 @@ export interface ApiBridge {
   listOfflineVoicePacks(): Promise<OfflineVoicePackInfo[]>;
   downloadOfflineVoicePack(voiceId: string, userConfirmed: boolean): Promise<OfflineVoicePackInfo>;
   deleteOfflineVoicePack(voiceId: string): Promise<void>;
+  checkTtsDependencies(providerOverride?: string): Promise<TtsDependencyReport>;
+  installTtsDependencies(
+    providerId: string,
+    voiceId: string | undefined,
+    userConfirmed: boolean,
+  ): Promise<TtsDependencyReport>;
   prefetchTtsChapter(
     bookId: string,
     spineIndex: number,
@@ -281,6 +291,14 @@ export const tauriApi: ApiBridge = {
   downloadOfflineVoicePack: (voiceId, userConfirmed) =>
     invoke("download_offline_voice_pack_cmd", { voiceId, userConfirmed }),
   deleteOfflineVoicePack: (voiceId) => invoke("delete_offline_voice_pack_cmd", { voiceId }),
+  checkTtsDependencies: (providerOverride) =>
+    invoke("check_tts_dependencies_cmd", { providerOverride: providerOverride ?? null }),
+  installTtsDependencies: (providerId, voiceId, userConfirmed) =>
+    invoke("install_tts_dependencies_cmd", {
+      providerId,
+      voiceId: voiceId ?? null,
+      userConfirmed,
+    }),
   prefetchTtsChapter: (bookId, spineIndex, rate) =>
     invoke("prefetch_tts_chapter_cmd", { bookId, spineIndex, rate: rate ?? null }),
   listOllamaModels: (baseUrl) => invoke("list_ollama_models_cmd", { baseUrl: baseUrl ?? null }),
@@ -1070,6 +1088,28 @@ export function createBrowserPreviewBridge(): ApiBridge {
       modelPath: "",
     }),
     deleteOfflineVoicePack: async () => {},
+    checkTtsDependencies: async (providerOverride) => {
+      const pid = (providerOverride ?? settings.ttsProvider) as TtsProviderId;
+      return {
+        providerId: pid,
+        ready: pid === "local" || pid === "edge",
+        summary:
+          pid === "local" || pid === "edge"
+            ? "Tarayıcı önizleme sesi hazır."
+            : "Bu ses motoru masaüstü kurulumunda tek tuşla kurulur.",
+        missingItems: [],
+        canOneClickInstall: pid === "piper",
+        installActionLabel: "Tek Tuşla Kur (Piper + Türkçe Ses)",
+      };
+    },
+    installTtsDependencies: async (providerId) => ({
+      providerId: providerId as TtsDependencyReport["providerId"],
+      ready: true,
+      summary: "Önizleme kurulumu tamamlandı.",
+      missingItems: [],
+      canOneClickInstall: false,
+      installActionLabel: "",
+    }),
     prefetchTtsChapter: async (bookId, spineIndex) => {
       void bookId;
       void spineIndex;
@@ -1214,4 +1254,20 @@ export function getApiBridge(): ApiBridge {
 
 export function setApiBridgeForTests(mock: ApiBridge | null): void {
   activeBridge = mock;
+}
+
+export async function listenTtsInstallProgress(
+  onProgress: (payload: TtsInstallProgress) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    return await listen<TtsInstallProgress>("tts-install-progress", (ev) => {
+      onProgress(ev.payload);
+    });
+  } catch {
+    return () => {};
+  }
 }

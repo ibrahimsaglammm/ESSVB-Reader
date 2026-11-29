@@ -66,7 +66,8 @@ class CopyContentUriArgs {
 @TauriPlugin
 class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val pendingInvoke = AtomicReference<Invoke?>(null)
+    private val activeUtteranceId = AtomicReference<String?>(null)
+    private val utteranceSeq = AtomicInteger(0)
     private val ttsReady = AtomicBoolean(false)
     private val lastRangeStart = AtomicInteger(0)
     private val initInProgress = AtomicBoolean(false)
@@ -74,6 +75,7 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
     private var webViewRef: WeakReference<WebView>? = null
     private var noisyReceiverRegistered = false
     private var audioFocusRequest: AudioFocusRequest? = null
+    private val lastNowPlayingKey = AtomicReference<String>("")
 
     @Volatile
     private var tts: TextToSpeech? = null
@@ -144,6 +146,35 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    private fun emitUtteranceEventToJs(
+        utteranceId: String?,
+        status: String,
+        charOffset: Int = 0,
+        message: String = ""
+    ) {
+        val uid = utteranceId ?: return
+        val expected = activeUtteranceId.get()
+        if (expected != null && uid != expected) {
+            return
+        }
+        if (status == "done" || status == "stopped" || status == "error") {
+            activeUtteranceId.compareAndSet(uid, null)
+        }
+        val escapedUid = JSONObjectQuote(uid)
+        val escapedMsg = JSONObjectQuote(message)
+        mainHandler.post {
+            val wv = webViewRef?.get() ?: return@post
+            wv.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('essvb-tts-utterance',{detail:{utteranceId:$escapedUid,status:'$status',charOffset:$charOffset,message:$escapedMsg}}));",
+                null
+            )
+        }
+    }
+
+    private fun JSONObjectQuote(raw: String): String {
+        return org.json.JSONObject.quote(raw)
+    }
+
     private fun ensureMediaSession(): MediaSessionCompat {
         mediaSession?.let { return it }
         val session = MediaSessionCompat(activity.applicationContext, "EssvbTts").apply {
@@ -208,15 +239,6 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
             @Suppress("DEPRECATION")
             runCatching { mgr.abandonAudioFocus(audioFocusListener) }
         }
-    }
-
-    private fun resolvePending(status: String, charOffset: Int = 0) {
-        val prev = pendingInvoke.getAndSet(null) ?: return
-        val res = JSObject()
-        res.put("status", status)
-        res.put("voiceName", activeVoiceLabel)
-        res.put("charOffset", charOffset)
-        prev.resolve(res)
     }
 
     private fun pickVoice(engine: TextToSpeech, langTag: String, requestedId: String): Voice? {
@@ -294,22 +316,30 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
                                 }
 
                                 override fun onDone(utteranceId: String?) {
-                                    resolvePending("done", 0)
+                                    emitUtteranceEventToJs(utteranceId, "done", 0)
                                 }
 
                                 override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                                    resolvePending("stopped", lastRangeStart.get())
+                                    emitUtteranceEventToJs(utteranceId, "stopped", lastRangeStart.get())
                                 }
 
                                 @Deprecated("Deprecated in Android API 21")
                                 override fun onError(utteranceId: String?) {
-                                    val inv = pendingInvoke.getAndSet(null) ?: return
-                                    inv.reject("Android TTS seslendirme hatası")
+                                    emitUtteranceEventToJs(
+                                        utteranceId,
+                                        "error",
+                                        0,
+                                        "Android TTS seslendirme hatası"
+                                    )
                                 }
 
                                 override fun onError(utteranceId: String?, errorCode: Int) {
-                                    val inv = pendingInvoke.getAndSet(null) ?: return
-                                    inv.reject("Android TTS hatası (kod: $errorCode)")
+                                    emitUtteranceEventToJs(
+                                        utteranceId,
+                                        "error",
+                                        0,
+                                        "Android TTS hatası (kod: $errorCode)"
+                                    )
                                 }
                             })
                             ttsReady.set(true)
@@ -408,6 +438,7 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
             res.put("status", "done")
             res.put("voiceName", activeVoiceLabel)
             res.put("charOffset", 0)
+            res.put("utteranceId", "")
             invoke.resolve(res)
             return
         }
@@ -418,14 +449,17 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
-        resolvePending("stopped", 0)
         lastRangeStart.set(0)
-        pendingInvoke.set(invoke)
         requestAudioFocus()
 
         val safeRate = args.rate.coerceIn(0.5f, 2.5f)
-        val utteranceId = "essvb-${System.currentTimeMillis()}"
+        val utteranceId = "essvb-${utteranceSeq.incrementAndGet()}"
+        activeUtteranceId.set(utteranceId)
+
         mainHandler.post {
+            if (activeUtteranceId.get() != utteranceId) {
+                return@post
+            }
             pickVoice(engine, args.lang, args.voiceId)?.let { selectedVoice ->
                 engine.voice = selectedVoice
                 activeVoiceLabel = formatVoiceLabel(selectedVoice)
@@ -435,20 +469,30 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
             params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
             val rc = engine.speak(trimmed, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
             if (rc != TextToSpeech.SUCCESS) {
-                val inv = pendingInvoke.getAndSet(null)
-                inv?.reject("Android TTS metni sıraya alamadı")
+                emitUtteranceEventToJs(utteranceId, "error", 0, "Android TTS metni sıraya alamadı")
             }
         }
+
+        val res = JSObject()
+        res.put("status", "started")
+        res.put("voiceName", activeVoiceLabel)
+        res.put("charOffset", 0)
+        res.put("utteranceId", utteranceId)
+        invoke.resolve(res)
     }
 
     @Command
     fun pause(invoke: Invoke) {
         val pausedOffset = lastRangeStart.get()
+        val prevId = activeUtteranceId.getAndSet(null)
+        runCatching { tts?.stop() }
         mainHandler.post {
             tts?.stop()
-            resolvePending("paused", pausedOffset)
         }
-        invoke.resolve()
+        val res = JSObject()
+        res.put("charOffset", pausedOffset)
+        res.put("utteranceId", prevId ?: "")
+        invoke.resolve(res)
     }
 
     @Command
@@ -459,9 +503,11 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun stop(invoke: Invoke) {
+        activeUtteranceId.set(null)
+        lastNowPlayingKey.set("")
+        runCatching { tts?.stop() }
         mainHandler.post {
             tts?.stop()
-            resolvePending("stopped", 0)
             abandonAudioFocus()
             EssvbTtsService.stopPlaybackService(activity.applicationContext)
         }
@@ -471,6 +517,11 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun update_now_playing(invoke: Invoke) {
         val args = invoke.parseArgs(NowPlayingArgs::class.java)
+        val key = "${args.title}|${args.author}|${args.chapter}|${args.playing}"
+        if (lastNowPlayingKey.getAndSet(key) == key) {
+            invoke.resolve()
+            return
+        }
         mainHandler.post {
             val session = ensureMediaSession()
             val meta = MediaMetadataCompat.Builder()

@@ -41,6 +41,8 @@ pub struct SpeakChunkResponse {
     pub voice_name: String,
     #[serde(default)]
     pub char_offset: usize,
+    #[serde(default)]
+    pub utterance_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

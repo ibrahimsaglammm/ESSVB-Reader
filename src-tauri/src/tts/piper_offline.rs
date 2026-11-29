@@ -4,11 +4,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Serialize;
+use tauri::{AppHandle, Emitter};
 
 use crate::error::AppError;
 use crate::paths::ensure_inside;
 use crate::settings::AppSettings;
-use crate::tts::provider::{TtsProvider, TtsProviderStatus, TtsRequest};
+use crate::tts::provider::{
+    TtsDependencyItem, TtsInstallProgressPayload, TtsProvider, TtsProviderStatus, TtsRequest,
+};
 
 pub struct PiperOfflineTtsProvider {
     pub base_dir: PathBuf,
@@ -101,6 +104,88 @@ pub fn find_managed_piper_binary(base_dir: &Path) -> Option<PathBuf> {
     find_in_path("piper").or_else(|| find_in_path("piper-tts"))
 }
 
+pub fn find_espeak_data_dir(bin_path: &Path) -> Option<PathBuf> {
+    let parent = bin_path.parent()?;
+    let direct = parent.join("espeak-ng-data");
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    let nested = parent.join("piper").join("espeak-ng-data");
+    if nested.is_dir() {
+        return Some(nested);
+    }
+    None
+}
+
+pub fn check_piper_runtime_ready(base_dir: &Path) -> bool {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return false;
+    }
+    let Some(bin) = find_managed_piper_binary(base_dir) else {
+        return false;
+    };
+    if cfg!(windows) {
+        find_espeak_data_dir(&bin).is_some()
+    } else {
+        true
+    }
+}
+
+pub fn piper_dependency_items(base_dir: &Path, voice_id: &str) -> Vec<TtsDependencyItem> {
+    let spec = resolve_voice_pack(voice_id).unwrap_or(PIPER_VOICE_CATALOG[0]);
+    let runtime_ok = check_piper_runtime_ready(base_dir);
+    let (onnx_path, json_path) = model_paths_for_pack(base_dir, spec.id);
+    let model_ok = onnx_path.is_file() && json_path.is_file();
+
+    vec![
+        TtsDependencyItem {
+            id: "piper-runtime".to_string(),
+            name: if cfg!(windows) {
+                "Piper Ses Motoru (piper.exe + espeak-ng-data)".to_string()
+            } else {
+                "Piper Ses Motoru (piper)".to_string()
+            },
+            installed: runtime_ok,
+            required: true,
+            details: if runtime_ok {
+                "Çevrimdışı sentez ikilisi ve fonetik veri klasörü kurulu.".to_string()
+            } else {
+                "piper.exe ve espeak-ng-data bağımlılıkları eksik (~22 MB).".to_string()
+            },
+            auto_installable: cfg!(any(windows, target_os = "linux")),
+        },
+        TtsDependencyItem {
+            id: format!("piper-model:{}", spec.id),
+            name: format!("{} (.onnx Ses Modeli)", spec.name),
+            installed: model_ok,
+            required: true,
+            details: if model_ok {
+                "Türkçe nöral ONNX ses modeli indirildi.".to_string()
+            } else {
+                format!(
+                    "Yaklaşık {} MB boyutundaki Türkçe ONNX ses modeli eksik.",
+                    spec.size_mb
+                )
+            },
+            auto_installable: true,
+        },
+    ]
+}
+
+fn emit_install_progress(app: Option<&AppHandle>, stage: &str, percent: u8, message: &str) {
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "tts-install-progress",
+            TtsInstallProgressPayload {
+                provider_id: "piper".to_string(),
+                stage: stage.to_string(),
+                percent: percent.min(100),
+                message: message.to_string(),
+            },
+        );
+    }
+}
+
 pub fn model_paths_for_pack(base_dir: &Path, pack_id: &str) -> (PathBuf, PathBuf) {
     let dir = voices_root(base_dir).join(pack_id);
     (
@@ -131,8 +216,16 @@ pub fn list_offline_voice_packs(base_dir: &Path) -> Vec<OfflineVoicePackInfo> {
         .collect()
 }
 
-async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, AppError> {
-    let resp = client
+async fn download_bytes_with_progress(
+    client: &reqwest::Client,
+    url: &str,
+    app: Option<&AppHandle>,
+    stage: &str,
+    start_pct: u8,
+    end_pct: u8,
+    label: &str,
+) -> Result<Vec<u8>, AppError> {
+    let mut resp = client
         .get(url)
         .send()
         .await
@@ -143,19 +236,53 @@ async fn download_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, 
             resp.status()
         )));
     }
-    let bytes = resp
-        .bytes()
+
+    let total = resp.content_length().unwrap_or(0);
+    let mut out = if total > 0 && total < 256 * 1024 * 1024 {
+        Vec::with_capacity(total as usize)
+    } else {
+        Vec::new()
+    };
+    let mut received: u64 = 0;
+    let mut last_pct = start_pct;
+    emit_install_progress(app, stage, start_pct, &format!("{label} indiriliyor..."));
+
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| AppError::Tts(format!("İndirilen veri okunamadı: {e}")))?;
-    Ok(bytes.to_vec())
+        .map_err(|e| AppError::Tts(format!("İndirme akışı kesildi: {e}")))?
+    {
+        received = received.saturating_add(chunk.len() as u64);
+        out.extend_from_slice(&chunk);
+        if total > 0 {
+            let frac = (received as f64 / total as f64).clamp(0.0, 1.0);
+            let span = f64::from(end_pct.saturating_sub(start_pct));
+            let pct = start_pct.saturating_add((frac * span).round() as u8);
+            if pct >= last_pct.saturating_add(3) || pct >= end_pct {
+                last_pct = pct;
+                let mb_done = received as f64 / (1024.0 * 1024.0);
+                let mb_total = total as f64 / (1024.0 * 1024.0);
+                emit_install_progress(
+                    app,
+                    stage,
+                    pct,
+                    &format!("{label}: {mb_done:.1} / {mb_total:.1} MB"),
+                );
+            }
+        }
+    }
+
+    emit_install_progress(app, stage, end_pct, &format!("{label} indirildi."));
+    Ok(out)
 }
 
 #[cfg(any(windows, target_os = "linux"))]
 async fn ensure_portable_piper_binary(
     base_dir: &Path,
     client: &reqwest::Client,
+    app: Option<&AppHandle>,
 ) -> Result<(), AppError> {
-    if find_managed_piper_binary(base_dir).is_some() {
+    if check_piper_runtime_ready(base_dir) {
         return Ok(());
     }
 
@@ -166,7 +293,17 @@ async fn ensure_portable_piper_binary(
     {
         use std::io::Read;
         let url = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip";
-        let archive_bytes = download_bytes(client, url).await?;
+        let archive_bytes = download_bytes_with_progress(
+            client,
+            url,
+            app,
+            "runtime",
+            2,
+            45,
+            "Piper ses motoru (Windows)",
+        )
+        .await?;
+        emit_install_progress(app, "runtime", 48, "Piper motor dosyaları açılıyor...");
         let target_dir = bin_root.clone();
         tokio::task::spawn_blocking(move || -> Result<(), AppError> {
             let cursor = std::io::Cursor::new(archive_bytes);
@@ -200,7 +337,17 @@ async fn ensure_portable_piper_binary(
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         let url = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz";
-        let archive_bytes = download_bytes(client, url).await?;
+        let archive_bytes = download_bytes_with_progress(
+            client,
+            url,
+            app,
+            "runtime",
+            2,
+            45,
+            "Piper ses motoru (Linux)",
+        )
+        .await?;
+        emit_install_progress(app, "runtime", 48, "Piper motor arşivi açılıyor...");
         let target_dir = bin_root.clone();
         tokio::task::spawn_blocking(move || -> Result<(), AppError> {
             let gz = flate2::read::GzDecoder::new(std::io::Cursor::new(archive_bytes));
@@ -214,7 +361,7 @@ async fn ensure_portable_piper_binary(
         .map_err(|e| AppError::Tts(e.to_string()))??;
     }
 
-    let _ = client;
+    let _ = (client, app);
     Ok(())
 }
 
@@ -222,6 +369,7 @@ pub async fn download_offline_voice_pack(
     base_dir: &Path,
     voice_id: &str,
     user_confirmed: bool,
+    app: Option<&AppHandle>,
 ) -> Result<OfflineVoicePackInfo, AppError> {
     if !user_confirmed {
         return Err(AppError::NetworkDisabled(
@@ -232,13 +380,13 @@ pub async fn download_offline_voice_pack(
         .ok_or_else(|| AppError::Validation(format!("Geçersiz ses paketi kimliği: {voice_id}")))?;
 
     let client = reqwest::Client::builder()
-        .user_agent("ESSVB-Reader/0.3.0")
-        .timeout(Duration::from_secs(180))
+        .user_agent("ESSVB-Reader/0.3.1")
+        .timeout(Duration::from_secs(240))
         .build()
         .map_err(|e| AppError::Tts(e.to_string()))?;
 
     #[cfg(any(windows, target_os = "linux"))]
-    ensure_portable_piper_binary(base_dir, &client).await?;
+    ensure_portable_piper_binary(base_dir, &client, app).await?;
 
     let pack_dir = voices_root(base_dir).join(spec.id);
     fs::create_dir_all(&pack_dir)?;
@@ -246,8 +394,19 @@ pub async fn download_offline_voice_pack(
     let _ = ensure_inside(&voices_root(base_dir), &onnx_path)?;
     let _ = ensure_inside(&voices_root(base_dir), &json_path)?;
 
-    let onnx_bytes = download_bytes(&client, spec.onnx_url).await?;
-    let json_bytes = download_bytes(&client, spec.json_url).await?;
+    let onnx_bytes =
+        download_bytes_with_progress(&client, spec.onnx_url, app, "model", 52, 94, spec.name)
+            .await?;
+    let json_bytes = download_bytes_with_progress(
+        &client,
+        spec.json_url,
+        app,
+        "config",
+        95,
+        99,
+        "Ses yapılandırması",
+    )
+    .await?;
     if onnx_bytes.len() < 1_000_000 {
         return Err(AppError::Tts(
             "İndirilen ONNX ses modeli eksik görünüyor.".into(),
@@ -256,6 +415,12 @@ pub async fn download_offline_voice_pack(
 
     fs::write(&onnx_path, onnx_bytes)?;
     fs::write(&json_path, json_bytes)?;
+    emit_install_progress(
+        app,
+        "done",
+        100,
+        &format!("{} kurulumu tamamlandı.", spec.name),
+    );
 
     Ok(OfflineVoicePackInfo {
         id: spec.id.to_string(),
@@ -292,7 +457,20 @@ async fn run_piper_synthesis(
     let tmp = std::env::temp_dir().join(format!("essvb-piper-{}.wav", uuid::Uuid::new_v4()));
     let length_scale = (1.0 / rate.clamp(0.5, 2.5)).to_string();
 
-    let mut child = Command::new(bin)
+    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Some(bin_dir) = bin.parent() {
+        cmd.current_dir(bin_dir);
+    }
+    if let Some(espeak_dir) = find_espeak_data_dir(bin) {
+        cmd.arg("--espeak_data").arg(espeak_dir);
+    }
+
+    let mut child = cmd
         .arg("--model")
         .arg(model_path)
         .arg("--length_scale")
@@ -343,8 +521,8 @@ impl TtsProvider for PiperOfflineTtsProvider {
             .iter()
             .find(|p| p.id == settings.piper_voice_id && p.installed)
             .or_else(|| packs.iter().find(|p| p.installed));
-        let has_bin = find_managed_piper_binary(&self.base_dir).is_some();
-        let desktop_ready = cfg!(any(windows, target_os = "linux")) && has_bin;
+        let runtime_ok = check_piper_runtime_ready(&self.base_dir);
+        let desktop_ready = cfg!(any(windows, target_os = "linux")) && runtime_ok;
 
         if let Some(pack) = active_pack {
             TtsProviderStatus {
@@ -353,10 +531,18 @@ impl TtsProvider for PiperOfflineTtsProvider {
                 voice_name: pack.name.clone(),
                 details: if desktop_ready {
                     "Gömülü çevrimdışı Türkçe Piper ONNX motoru hazır".to_string()
+                } else if cfg!(any(target_os = "android", target_os = "ios")) {
+                    "Ses paketi indirildi; mobil cihazda sistem sesi kullanılabilir".to_string()
                 } else {
-                    "Ses paketi indirildi; mobil cihazda bölüm ön-indirme veya sistem sesi kullanılabilir".to_string()
+                    "Ses modeli mevcut ancak Piper motoru (piper.exe + espeak-ng-data) eksik"
+                        .to_string()
                 },
-                setup_hint_tr: String::new(),
+                setup_hint_tr: if desktop_ready {
+                    String::new()
+                } else {
+                    "Oynat tuşuna basınca çıkan kırmızı uyarıdan Tek Tuşla Kur ile otomatik tamamlayabilirsiniz."
+                        .to_string()
+                },
                 setup_hint_en: String::new(),
             }
         } else {
@@ -364,10 +550,14 @@ impl TtsProvider for PiperOfflineTtsProvider {
                 provider_id: "piper".to_string(),
                 available: false,
                 voice_name: "Fahrettin (Piper ONNX)".to_string(),
-                details: "Henüz indirilebilir çevrimdışı Piper Türkçe ses paketi kurulmadı"
-                    .to_string(),
-                setup_hint_tr: "Sesli Oynatıcı > Çevrimdışı Ses kartından Fahrettin / DFKI paketini tek tıkla indirin.".to_string(),
-                setup_hint_en: "Download a Turkish Piper voice pack from the Teleprompter Offline Voice card.".to_string(),
+                details: if runtime_ok {
+                    "Piper motoru hazır; seçili Türkçe ONNX ses paketi henüz kurulmadı".to_string()
+                } else {
+                    "Piper motoru (piper.exe + espeak-ng-data) ve Türkçe ONNX ses paketi eksik"
+                        .to_string()
+                },
+                setup_hint_tr: "Sesli Oynatıcı > Çevrimdışı Ses kartından veya Play uyarı kutusundan Tek Tuşla Kur yapın.".to_string(),
+                setup_hint_en: "Install Piper engine and Turkish voice pack with 1-click setup.".to_string(),
             }
         }
     }
@@ -402,5 +592,20 @@ impl TtsProvider for PiperOfflineTtsProvider {
             let wav = run_piper_synthesis(&bin, &onnx_path, &req.text, req.rate).await?;
             Ok((wav, spec.name.to_string(), req.text.clone()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn piper_dependency_report_detects_missing_runtime_and_model() {
+        let dir = TempDir::new().unwrap();
+        let items = piper_dependency_items(dir.path(), "tr_TR-fahrettin-medium");
+        assert_eq!(items.len(), 2);
+        assert!(!items[1].installed);
+        assert!(items[1].auto_installable);
     }
 }

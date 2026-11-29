@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ESSVB-Reader",
   "mainBinaryName": "essvb-reader",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "identifier": "dev.essvb.reader",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "ESSVB-Reader v0.3.0",
+        "title": "ESSVB-Reader v0.3.1",
         "width": 1280,
         "height": 840,
         "minWidth": 900,
@@ -33,7 +33,7 @@
     "targets": "all",
     "category": "Education",
     "shortDescription": "Güvenli, telemetrisiz, çevrimdışı öncelikli EPUB, PDF ve DOC/DOCX okuyucu",
-    "longDescription": "ESSVB-Reader: Sıfır telemetri, sıkı sandbox koruması, raf/etiket sınıflandırma, not/vurgulama, 2 sayfa kitap modu ve karma/çevrimdışı Türkçe sesli okuma sunan çapraz platform masaüstü ve mobil okuyucu (v0.3.0).",
+    "longDescription": "ESSVB-Reader: Sıfır telemetri, sıkı sandbox koruması, raf/etiket sınıflandırma, not/vurgulama, 2 sayfa kitap modu ve karma/çevrimdışı Türkçe sesli okuma sunan çapraz platform masaüstü ve mobil okuyucu (v0.3.1).",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

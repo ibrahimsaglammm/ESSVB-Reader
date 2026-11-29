@@ -304,3 +304,28 @@ export interface ChapterPrefetchResult {
   totalChunks: number;
   voiceName: string;
 }
+
+export interface TtsDependencyItem {
+  id: string;
+  name: string;
+  installed: boolean;
+  required: boolean;
+  details: string;
+  autoInstallable: boolean;
+}
+
+export interface TtsDependencyReport {
+  providerId: TtsProviderId;
+  ready: boolean;
+  summary: string;
+  missingItems: TtsDependencyItem[];
+  canOneClickInstall: boolean;
+  installActionLabel: string;
+}
+
+export interface TtsInstallProgress {
+  providerId: string;
+  stage: string;
+  percent: number;
+  message: string;
+}

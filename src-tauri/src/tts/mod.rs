@@ -18,12 +18,18 @@ use base64::Engine;
 use crate::error::AppError;
 use crate::settings::AppSettings;
 use crate::tts::cache::{detect_audio_mime, TtsCacheStats, TtsDiskCache};
-use crate::tts::edge_neural::{list_edge_voices, EdgeNeuralTtsProvider};
+use crate::tts::edge_neural::{
+    check_edge_dependency_items, install_edge_tts_cli, list_edge_voices, EdgeNeuralTtsProvider,
+};
 use crate::tts::gemini::GeminiTtsProvider;
-use crate::tts::ollama::OllamaTtsProvider;
-use crate::tts::piper_offline::{list_offline_voice_packs, PiperOfflineTtsProvider};
+use crate::tts::ollama::{list_ollama_models, OllamaTtsProvider};
+use crate::tts::piper_offline::{
+    download_offline_voice_pack, list_offline_voice_packs, piper_dependency_items,
+    PiperOfflineTtsProvider,
+};
 use crate::tts::provider::{
-    TtsProvider, TtsProviderStatus, TtsRequest, TtsSynthesisResponse, TtsVoiceInfo,
+    TtsDependencyItem, TtsDependencyReport, TtsProvider, TtsProviderStatus, TtsRequest,
+    TtsSynthesisResponse, TtsVoiceInfo,
 };
 
 #[cfg(target_os = "linux")]
@@ -139,7 +145,9 @@ impl TtsManager {
                     ))
                 }
             }
-            "edge" => Ok(Box::new(EdgeNeuralTtsProvider)),
+            "edge" => Ok(Box::new(EdgeNeuralTtsProvider {
+                base_dir: self.base_dir.clone(),
+            })),
             "piper" => Ok(Box::new(PiperOfflineTtsProvider {
                 base_dir: self.base_dir.clone(),
             })),
@@ -274,6 +282,195 @@ impl TtsManager {
 
     pub fn clear_cache(&self) -> Result<usize, AppError> {
         self.cache.clear()
+    }
+
+    pub async fn check_dependencies(
+        &self,
+        provider_override: Option<&str>,
+        settings: &AppSettings,
+    ) -> TtsDependencyReport {
+        let provider_id = provider_override
+            .unwrap_or(settings.tts_provider.as_str())
+            .trim()
+            .to_string();
+
+        match provider_id.as_str() {
+            "piper" => {
+                let items = piper_dependency_items(&self.base_dir, &settings.piper_voice_id);
+                let missing: Vec<TtsDependencyItem> =
+                    items.into_iter().filter(|i| !i.installed).collect();
+                let ready = missing.is_empty();
+                let can_install = !ready
+                    && missing.iter().all(|m| m.auto_installable)
+                    && !cfg!(any(target_os = "android", target_os = "ios"));
+                TtsDependencyReport {
+                    provider_id,
+                    ready,
+                    summary: if ready {
+                        "Piper çevrimdışı nöral ses motoru ve Türkçe ses modeli hazır.".to_string()
+                    } else {
+                        "Piper çevrimdışı seslendirme için aşağıdaki bağımlı bileşenler eksik:"
+                            .to_string()
+                    },
+                    missing_items: missing,
+                    can_one_click_install: can_install,
+                    install_action_label: "Tek Tuşla Kur (Piper + Türkçe Ses)".to_string(),
+                }
+            }
+            "edge" => {
+                let items = check_edge_dependency_items(&self.base_dir).await;
+                let missing: Vec<TtsDependencyItem> =
+                    items.into_iter().filter(|i| !i.installed).collect();
+                let ready = missing.is_empty();
+                let can_install = !ready && missing.iter().all(|m| m.auto_installable);
+                TtsDependencyReport {
+                    provider_id,
+                    ready,
+                    summary: if ready {
+                        "Edge Nöral ses akışı (Emel & Ahmet) hazır.".to_string()
+                    } else {
+                        "Edge Nöral seslendirme (Emel/Ahmet) için bağlantı veya yardımcı araç eksik:"
+                            .to_string()
+                    },
+                    missing_items: missing,
+                    can_one_click_install: can_install,
+                    install_action_label: "Tek Tuşla edge-tts Aracını Kur".to_string(),
+                }
+            }
+            "ollama" => {
+                let mut missing = Vec::new();
+                match list_ollama_models(&settings.ollama_url).await {
+                    Ok(models) => {
+                        if settings.ollama_model.trim().is_empty() {
+                            missing.push(TtsDependencyItem {
+                                id: "ollama-model".to_string(),
+                                name: "Ollama Model Seçimi".to_string(),
+                                installed: false,
+                                required: true,
+                                details: "Ayarlarda bir Ollama modeli seçilmemiş.".to_string(),
+                                auto_installable: false,
+                            });
+                        } else if !models.is_empty()
+                            && !models
+                                .iter()
+                                .any(|m| m.eq_ignore_ascii_case(settings.ollama_model.trim()))
+                        {
+                            missing.push(TtsDependencyItem {
+                                id: "ollama-model-missing".to_string(),
+                                name: format!("Ollama Modeli ({})", settings.ollama_model),
+                                installed: false,
+                                required: true,
+                                details: "Seçili model yerel Ollama sunucusunda yüklü değil (`ollama pull ...`).".to_string(),
+                                auto_installable: false,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        missing.push(TtsDependencyItem {
+                            id: "ollama-server".to_string(),
+                            name: format!("Ollama Yerel Sunucusu ({})", settings.ollama_url),
+                            installed: false,
+                            required: true,
+                            details: err.to_string(),
+                            auto_installable: false,
+                        });
+                    }
+                }
+                let ready = missing.is_empty();
+                TtsDependencyReport {
+                    provider_id,
+                    ready,
+                    summary: if ready {
+                        "Yerel Ollama AI ses hazırlama servisi hazır.".to_string()
+                    } else {
+                        "Ollama seslendirme için gerekli yerel servis veya model bulunamadı:"
+                            .to_string()
+                    },
+                    missing_items: missing,
+                    can_one_click_install: false,
+                    install_action_label: String::new(),
+                }
+            }
+            "gemini" => {
+                let mut missing = Vec::new();
+                if !settings.gemini_tts_enabled {
+                    missing.push(TtsDependencyItem {
+                        id: "gemini-optin".to_string(),
+                        name: "Gemini Bulut Seslendirme İzni".to_string(),
+                        installed: false,
+                        required: true,
+                        details: "Ayarlar > Sesli Okuma sekmesinden Gemini AI seslendirmeyi etkinleştirin.".to_string(),
+                        auto_installable: false,
+                    });
+                }
+                if !crate::settings::secrets::has_gemini_api_key().unwrap_or(false) {
+                    missing.push(TtsDependencyItem {
+                        id: "gemini-key".to_string(),
+                        name: "Gemini API Anahtarı".to_string(),
+                        installed: false,
+                        required: true,
+                        details:
+                            "Güvenli anahtar deposunda kayıtlı Gemini API anahtarı bulunamadı."
+                                .to_string(),
+                        auto_installable: false,
+                    });
+                }
+                let ready = missing.is_empty();
+                TtsDependencyReport {
+                    provider_id,
+                    ready,
+                    summary: if ready {
+                        "Gemini AI Nöral ses servisi hazır.".to_string()
+                    } else {
+                        "Gemini AI seslendirme için API anahtarı veya onay ayarı eksik:".to_string()
+                    },
+                    missing_items: missing,
+                    can_one_click_install: false,
+                    install_action_label: String::new(),
+                }
+            }
+            _ => TtsDependencyReport {
+                provider_id: "local".to_string(),
+                ready: true,
+                summary: "Varsayılan sistem sesi hazır.".to_string(),
+                missing_items: Vec::new(),
+                can_one_click_install: false,
+                install_action_label: String::new(),
+            },
+        }
+    }
+
+    pub async fn install_dependencies(
+        &self,
+        app: &tauri::AppHandle,
+        provider_id: &str,
+        voice_id: Option<&str>,
+        user_confirmed: bool,
+        settings: &AppSettings,
+    ) -> Result<TtsDependencyReport, AppError> {
+        if !user_confirmed {
+            return Err(AppError::NetworkDisabled(
+                "Bağımlılık kurulumu için kullanıcı onayı gereklidir.".into(),
+            ));
+        }
+        match provider_id.trim() {
+            "piper" => {
+                let target_voice = voice_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&settings.piper_voice_id);
+                download_offline_voice_pack(&self.base_dir, target_voice, true, Some(app)).await?;
+            }
+            "edge" => {
+                install_edge_tts_cli(&self.base_dir, Some(app)).await?;
+            }
+            other => {
+                return Err(AppError::Validation(format!(
+                    "{other} sağlayıcısı için tek tuşla kurulum desteklenmiyor."
+                )));
+            }
+        }
+        Ok(self.check_dependencies(Some(provider_id), settings).await)
     }
 }
 

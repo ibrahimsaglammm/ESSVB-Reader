@@ -46,6 +46,37 @@ pub struct ChapterPrefetchResult {
     pub voice_name: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsDependencyItem {
+    pub id: String,
+    pub name: String,
+    pub installed: bool,
+    pub required: bool,
+    pub details: String,
+    pub auto_installable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsDependencyReport {
+    pub provider_id: String,
+    pub ready: bool,
+    pub summary: String,
+    pub missing_items: Vec<TtsDependencyItem>,
+    pub can_one_click_install: bool,
+    pub install_action_label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsInstallProgressPayload {
+    pub provider_id: String,
+    pub stage: String,
+    pub percent: u8,
+    pub message: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct TtsRequest {
     pub text: String,

@@ -79,6 +79,8 @@ pub fn run() {
             commands::list_tts_voices_cmd,
             commands::list_offline_voice_packs_cmd,
             commands::download_offline_voice_pack_cmd,
+            commands::check_tts_dependencies_cmd,
+            commands::install_tts_dependencies_cmd,
             commands::delete_offline_voice_pack_cmd,
             commands::prefetch_tts_chapter_cmd,
             commands::list_ollama_models_cmd,

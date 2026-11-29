@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { getApiBridge, isMobileDevice } from "../services/tauriBridge";
+import { getApiBridge, isMobileDevice, listenTtsInstallProgress } from "../services/tauriBridge";
 import { TtsQueueController } from "../services/ttsQueue";
 import { applyThemeToDocument, buildReaderIframeCss, resolvePalette } from "../themes/presets";
 import { computeTtsGlobalPage, resolveGlobalPageTarget } from "../utils/pagination";
@@ -22,6 +22,8 @@ import type {
   TextChunk,
   TocItem,
   TtsCacheStats,
+  TtsDependencyReport,
+  TtsInstallProgress,
   TtsProviderStatus,
   TtsVoiceInfo,
   UpdateApplyResult,
@@ -135,6 +137,14 @@ interface AppStore {
   offlineVoicePacks: OfflineVoicePackInfo[];
   ttsDownloadingPackId: string | null;
   ttsPrefetchingChapter: boolean;
+  ttsDependencyReport: TtsDependencyReport | null;
+  ttsInstallProgress: TtsInstallProgress | null;
+  pendingTtsJumpTarget: {
+    spineIndex: number;
+    startOffset: number;
+    endOffset: number;
+    nonce: number;
+  } | null;
   mobileTtsAvailable: boolean;
   mobileTtsVoiceName: string;
   ollamaModels: string[];
@@ -273,6 +283,10 @@ interface AppStore {
   refreshVoicesAndPacks: () => Promise<void>;
   downloadOfflineVoicePack: (voiceId: string) => Promise<void>;
   deleteOfflineVoicePack: (voiceId: string) => Promise<void>;
+  checkTtsDependencies: (providerOverride?: string) => Promise<TtsDependencyReport>;
+  installMissingTtsDependencies: (providerId?: string, voiceId?: string) => Promise<boolean>;
+  dismissTtsDependencyAlert: () => void;
+  clearPendingTtsJumpTarget: () => void;
   prefetchCurrentChapterAudio: () => Promise<void>;
   openMobileTtsSettings: () => Promise<void>;
 }
@@ -280,6 +294,7 @@ interface AppStore {
 let ttsController: TtsQueueController | null = null;
 let sleepTimerIntervalId: number | null = null;
 let mediaActionListenerBound = false;
+let lastNowPlayingCacheKey = "";
 
 function extractErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -321,25 +336,50 @@ export const useAppStore = create<AppStore>((set, get) => {
         stopDirect: async () => getApiBridge().mobileTtsStop(),
         onChunkStart: (chunk, index, _total, resp) => {
           const st = get();
+          const absOffset = st.ttsBaseCharOffset + chunk.startOffset;
+          const ttsPage =
+            st.ttsFollowStream && st.ttsBookId && st.activeBook?.id === st.ttsBookId
+              ? computeTtsGlobalPage(st.bookPageMap, st.ttsSpineIndex, absOffset)
+              : (st.activeBook?.ttsPageNumber ?? 1);
           set({
             ttsChunkIndex: index,
             ttsActiveChunk: chunk,
             ttsActiveVoice: resp.voiceName || st.mobileTtsVoiceName,
             ttsError: null,
+            ttsDependencyReport: null,
+            ...(st.ttsFollowStream && st.activeBook?.id === st.ttsBookId
+              ? {
+                  activeBook: {
+                    ...st.activeBook,
+                    ttsSpineIndex: st.ttsSpineIndex,
+                    ttsCharOffset: absOffset,
+                    ttsPageNumber: ttsPage,
+                    ttsSnippet: chunk.text.slice(0, 80),
+                  },
+                }
+              : {}),
           });
           if ((st.mobileTtsAvailable || isMobileDevice()) && st.activeBook) {
-            void getApiBridge()
-              .mobileTtsUpdateNowPlaying(
-                st.activeBook.title,
-                st.activeBook.author,
-                st.currentChapter?.title ?? "",
-                true,
-              )
-              .catch(() => undefined);
+            const chapterTitle = st.currentChapter?.title ?? "";
+            const key = `${st.activeBook.id}|${chapterTitle}|1`;
+            if (lastNowPlayingCacheKey !== key) {
+              lastNowPlayingCacheKey = key;
+              void getApiBridge()
+                .mobileTtsUpdateNowPlaying(
+                  st.activeBook.title,
+                  st.activeBook.author,
+                  chapterTitle,
+                  true,
+                )
+                .catch(() => undefined);
+            }
           }
-          if (st.ttsFollowStream && st.ttsBookId && st.activeBook?.id === st.ttsBookId) {
-            const absOffset = st.ttsBaseCharOffset + chunk.startOffset;
-            const ttsPage = computeTtsGlobalPage(st.bookPageMap, st.ttsSpineIndex, absOffset);
+          if (
+            st.ttsFollowStream &&
+            st.ttsBookId &&
+            st.activeBook?.id === st.ttsBookId &&
+            index % 4 === 0
+          ) {
             void st.updateTtsProgress(
               st.ttsSpineIndex,
               absOffset,
@@ -352,6 +392,10 @@ export const useAppStore = create<AppStore>((set, get) => {
         onError: (message) => {
           set({ ttsError: message });
           get().showToast("error", message);
+          const provider = get().settings.ttsProvider;
+          if (provider !== "local") {
+            void get().checkTtsDependencies(provider);
+          }
         },
         onComplete: () => {
           const st = get();
@@ -448,6 +492,9 @@ export const useAppStore = create<AppStore>((set, get) => {
     offlineVoicePacks: [],
     ttsDownloadingPackId: null,
     ttsPrefetchingChapter: false,
+    ttsDependencyReport: null,
+    ttsInstallProgress: null,
+    pendingTtsJumpTarget: null,
     mobileTtsAvailable: false,
     mobileTtsVoiceName: "",
     ollamaModels: [],
@@ -1273,6 +1320,13 @@ export const useAppStore = create<AppStore>((set, get) => {
       const trimmed = text.trim();
       if (!trimmed) return;
       const { settings } = get();
+      if (settings.ttsProvider !== "local") {
+        const report = await get().checkTtsDependencies(settings.ttsProvider);
+        if (!report.ready) {
+          set({ ttsState: "error", ttsError: report.summary });
+          return;
+        }
+      }
       if (
         settings.ttsProvider === "gemini" &&
         settings.geminiConfirmBeforeSend &&
@@ -1287,6 +1341,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         ttsChunks: chunks,
         ttsChunkIndex: 0,
         ttsError: null,
+        ttsDependencyReport: null,
         ttsFollowStream: false,
       });
       const ctrl = ensureTtsController();
@@ -1304,6 +1359,13 @@ export const useAppStore = create<AppStore>((set, get) => {
       const trimmed = textSlice.trim();
       if (!trimmed) return;
       const { settings } = get();
+      if (settings.ttsProvider !== "local") {
+        const report = await get().checkTtsDependencies(settings.ttsProvider);
+        if (!report.ready) {
+          set({ ttsState: "error", ttsError: report.summary });
+          return;
+        }
+      }
       if (
         settings.ttsProvider === "gemini" &&
         settings.geminiConfirmBeforeSend &&
@@ -1328,6 +1390,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         ttsChunks: chunks,
         ttsChunkIndex: 0,
         ttsError: null,
+        ttsDependencyReport: null,
       });
       const ctrl = ensureTtsController();
       await ctrl.start(chunks, settings.ttsRate);
@@ -1337,6 +1400,14 @@ export const useAppStore = create<AppStore>((set, get) => {
       const book = get().activeBook;
       const ch = get().currentChapter;
       if (!book) return;
+      const { settings } = get();
+      if (settings.ttsProvider !== "local") {
+        const report = await get().checkTtsDependencies(settings.ttsProvider);
+        if (!report.ready) {
+          set({ ttsState: "error", ttsError: report.summary });
+          return;
+        }
+      }
       const targetSpine = Math.max(
         0,
         Math.min(Math.max(0, book.spineCount - 1), book.ttsSpineIndex),
@@ -1367,16 +1438,32 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     jumpVisualToTtsLocation: async () => {
-      const book = get().activeBook;
+      const st = get();
+      const book = st.activeBook;
       if (!book) return;
-      const targetSpine = Math.max(
-        0,
-        Math.min(Math.max(0, book.spineCount - 1), book.ttsSpineIndex),
-      );
-      const hint: ChapterLandingHint = { charOffset: Math.max(0, book.ttsCharOffset) };
+      const activeOffset =
+        st.ttsActiveChunk && st.ttsBookId === book.id
+          ? st.ttsBaseCharOffset + st.ttsActiveChunk.startOffset
+          : book.ttsCharOffset;
+      const activeEnd =
+        st.ttsActiveChunk && st.ttsBookId === book.id
+          ? st.ttsBaseCharOffset + st.ttsActiveChunk.endOffset
+          : Math.max(activeOffset, activeOffset + 1);
+      const rawSpine =
+        st.ttsBookId === book.id && st.ttsState !== "idle" ? st.ttsSpineIndex : book.ttsSpineIndex;
+      const targetSpine = Math.max(0, Math.min(Math.max(0, book.spineCount - 1), rawSpine));
+      const safeStart = Math.max(0, activeOffset);
+      const hint: ChapterLandingHint = { charOffset: safeStart };
+      const jumpTarget = {
+        spineIndex: targetSpine,
+        startOffset: safeStart,
+        endOffset: Math.max(safeStart, activeEnd),
+        nonce: Date.now(),
+      };
       if (get().currentChapter?.spineIndex === targetSpine) {
-        set({ pendingChapterLanding: hint });
+        set({ pendingChapterLanding: hint, pendingTtsJumpTarget: jumpTarget });
       } else {
+        set({ pendingTtsJumpTarget: jumpTarget });
         await get().loadChapterIndex(targetSpine, hint);
       }
     },
@@ -1404,7 +1491,18 @@ export const useAppStore = create<AppStore>((set, get) => {
     cancelGeminiSpeak: () => set({ ttsPendingConsentText: null }),
     pauseTts: () => {
       ensureTtsController().pause();
+      lastNowPlayingCacheKey = "";
       const st = get();
+      if (st.ttsFollowStream && st.ttsActiveChunk && st.activeBook?.id === st.ttsBookId) {
+        const absOffset = st.ttsBaseCharOffset + st.ttsActiveChunk.startOffset;
+        const ttsPage = computeTtsGlobalPage(st.bookPageMap, st.ttsSpineIndex, absOffset);
+        void st.updateTtsProgress(
+          st.ttsSpineIndex,
+          absOffset,
+          ttsPage,
+          st.ttsActiveChunk.text.slice(0, 80),
+        );
+      }
       if ((st.mobileTtsAvailable || isMobileDevice()) && st.activeBook) {
         void getApiBridge()
           .mobileTtsUpdateNowPlaying(
@@ -1422,10 +1520,21 @@ export const useAppStore = create<AppStore>((set, get) => {
         window.clearInterval(sleepTimerIntervalId);
         sleepTimerIntervalId = null;
       }
+      lastNowPlayingCacheKey = "";
+      const st = get();
+      if (st.ttsFollowStream && st.ttsActiveChunk && st.activeBook?.id === st.ttsBookId) {
+        const absOffset = st.ttsBaseCharOffset + st.ttsActiveChunk.startOffset;
+        const ttsPage = computeTtsGlobalPage(st.bookPageMap, st.ttsSpineIndex, absOffset);
+        void st.updateTtsProgress(
+          st.ttsSpineIndex,
+          absOffset,
+          ttsPage,
+          st.ttsActiveChunk.text.slice(0, 80),
+        );
+      }
       if (ttsController) {
         ttsController.stop();
       }
-      const st = get();
       if ((st.mobileTtsAvailable || isMobileDevice()) && st.activeBook) {
         void getApiBridge()
           .mobileTtsUpdateNowPlaying(
@@ -1536,16 +1645,29 @@ export const useAppStore = create<AppStore>((set, get) => {
       });
     },
     downloadOfflineVoicePack: async (voiceId) => {
-      set({ ttsDownloadingPackId: voiceId });
+      set({
+        ttsDownloadingPackId: voiceId,
+        ttsInstallProgress: {
+          providerId: "piper",
+          stage: "prepare",
+          percent: 1,
+          message: "Ses paketi indirme hazırlanıyor...",
+        },
+      });
+      const unlisten = await listenTtsInstallProgress((payload) => {
+        set({ ttsInstallProgress: payload });
+      });
       try {
         const pack = await getApiBridge().downloadOfflineVoicePack(voiceId, true);
         await get().refreshVoicesAndPacks();
         await get().refreshTtsStatuses();
+        set({ ttsDependencyReport: null, ttsError: null });
         get().showToast("success", `${pack.name} çevrimdışı ses paketi indirildi.`);
       } catch (err) {
         get().showToast("error", extractErrorMessage(err));
       } finally {
-        set({ ttsDownloadingPackId: null });
+        unlisten();
+        set({ ttsDownloadingPackId: null, ttsInstallProgress: null });
       }
     },
     deleteOfflineVoicePack: async (voiceId) => {
@@ -1558,6 +1680,70 @@ export const useAppStore = create<AppStore>((set, get) => {
         get().showToast("error", extractErrorMessage(err));
       }
     },
+    checkTtsDependencies: async (providerOverride) => {
+      const api = getApiBridge();
+      const target = providerOverride ?? get().settings.ttsProvider;
+      if (typeof api.checkTtsDependencies !== "function") {
+        const okReport: TtsDependencyReport = {
+          providerId: target as TtsDependencyReport["providerId"],
+          ready: true,
+          summary: "",
+          missingItems: [],
+          canOneClickInstall: false,
+          installActionLabel: "",
+        };
+        set({ ttsDependencyReport: null });
+        return okReport;
+      }
+      const report = await api.checkTtsDependencies(target);
+      set({ ttsDependencyReport: report.ready ? null : report });
+      return report;
+    },
+    installMissingTtsDependencies: async (providerId, voiceId) => {
+      const api = getApiBridge();
+      const targetProvider = providerId ?? get().settings.ttsProvider;
+      set({
+        ttsInstallProgress: {
+          providerId: targetProvider,
+          stage: "start",
+          percent: 2,
+          message: "Bağımlılık kurulumu başlatılıyor...",
+        },
+      });
+      const unlisten = await listenTtsInstallProgress((payload) => {
+        set({ ttsInstallProgress: payload });
+      });
+      try {
+        const report = await api.installTtsDependencies(
+          targetProvider,
+          voiceId ?? get().settings.piperVoiceId,
+          true,
+        );
+        await get().refreshVoicesAndPacks();
+        await get().refreshTtsStatuses();
+        set({
+          ttsDependencyReport: report.ready ? null : report,
+          ttsError: report.ready ? null : report.summary,
+          ...(report.ready ? { ttsState: "idle" as const } : {}),
+        });
+        if (report.ready) {
+          get().showToast("success", "Gerekli ses motoru ve bağımlılıklar kuruldu.");
+          return true;
+        }
+        get().showToast("error", report.summary);
+        return false;
+      } catch (err) {
+        const msg = extractErrorMessage(err);
+        get().showToast("error", msg);
+        set({ ttsError: msg });
+        return false;
+      } finally {
+        unlisten();
+        set({ ttsInstallProgress: null });
+      }
+    },
+    dismissTtsDependencyAlert: () => set({ ttsDependencyReport: null, ttsError: null }),
+    clearPendingTtsJumpTarget: () => set({ pendingTtsJumpTarget: null }),
     prefetchCurrentChapterAudio: async () => {
       const book = get().activeBook;
       const ch = get().currentChapter;

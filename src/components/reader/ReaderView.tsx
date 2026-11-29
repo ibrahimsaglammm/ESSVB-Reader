@@ -5,12 +5,16 @@ import {
   BookMarked,
   BookOpen,
   Bookmark,
+  Check,
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Crosshair,
+  Edit3,
   Headphones,
   List,
   Navigation,
+  NotebookPen,
   Pause,
   Play,
   ScrollText,
@@ -40,11 +44,18 @@ import {
   getHighlightToken,
   getNoteQuoteStyle,
 } from "../../utils/highlights";
-import { computeGlobalPageStats } from "../../utils/pagination";
+import {
+  appendExtraNote,
+  parseAnnotationNotes,
+  removeExtraNoteAt,
+  updateExtraNoteAt,
+} from "../../utils/annotationNotes";
+import { computeGlobalPageStats, computeTtsGlobalPage } from "../../utils/pagination";
 import { FloatingReaderPanel } from "./FloatingReaderPanel";
 import { MobileReaderChrome } from "./MobileReaderChrome";
 import { PdfReaderView } from "./PdfReaderView";
 import { SelectionPopupMenu, type SelectionPopupRect } from "./SelectionPopupMenu";
+import { TtsDependencyAlertBox } from "./TtsDependencyAlertBox";
 import { TtsTeleprompterModal } from "./TtsTeleprompterModal";
 
 interface SelectionInfo {
@@ -230,9 +241,12 @@ function FlowReaderView() {
   const jumpToBookmark = useAppStore((s) => s.jumpToBookmark);
   const searchInBook = useAppStore((s) => s.searchInBook);
   const createAnnotation = useAppStore((s) => s.createAnnotation);
+  const updateAnnotation = useAppStore((s) => s.updateAnnotation);
   const deleteAnnotation = useAppStore((s) => s.deleteAnnotation);
   const jumpToAnnotation = useAppStore((s) => s.jumpToAnnotation);
   const clearPendingJumpAnnotation = useAppStore((s) => s.clearPendingJumpAnnotation);
+  const pendingTtsJumpTarget = useAppStore((s) => s.pendingTtsJumpTarget);
+  const clearPendingTtsJumpTarget = useAppStore((s) => s.clearPendingTtsJumpTarget);
   const assistSelectedText = useAppStore((s) => s.assistSelectedText);
   const openExternalUrl = useAppStore((s) => s.openExternalUrl);
   const updateSettings = useAppStore((s) => s.updateSettings);
@@ -281,6 +295,13 @@ function FlowReaderView() {
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   const [selectedColor, setSelectedColor] = useState<HighlightColor>("red");
   const [selectedStyle, setSelectedStyle] = useState<HighlightStyle>("solid");
+  const [addingNoteForId, setAddingNoteForId] = useState<string | null>(null);
+  const [newExtraNoteText, setNewExtraNoteText] = useState("");
+  const [editingSubNote, setEditingSubNote] = useState<{
+    annId: string;
+    index: number;
+    text: string;
+  } | null>(null);
 
   const applyAnnotationsToIframe = useCallback(
     (doc: Document, annotations: AnnotationDto[], spineIdx: number) => {
@@ -413,9 +434,19 @@ function FlowReaderView() {
     if (!iframe || !doc || !currentChapter) return;
     const metrics = measureChapterPagination(doc, iframe, isPaginated);
     if (isPaginated) {
-      if (metrics.pageIndex + 1 < metrics.totalPages) {
-        goToPageInChapter(metrics.pageIndex + 1);
-      } else if (currentChapter.spineIndex + 1 < currentChapter.chapterCount) {
+      const stride = Math.max(1, iframe.clientWidth);
+      const scrollW = Math.max(stride, doc.documentElement.scrollWidth);
+      const scrollX = doc.defaultView?.scrollX ?? doc.documentElement.scrollLeft ?? 0;
+      const maxScrollX = Math.max(0, scrollW - stride);
+      if (metrics.pageIndex + 1 >= metrics.totalPages || scrollX >= maxScrollX - 8) {
+        if (currentChapter.spineIndex + 1 < currentChapter.chapterCount) {
+          void loadChapterIndex(currentChapter.spineIndex + 1, "start");
+        }
+        return;
+      }
+      goToPageInChapter(metrics.pageIndex + 1);
+      const afterX = doc.defaultView?.scrollX ?? doc.documentElement.scrollLeft ?? 0;
+      if (afterX <= scrollX + 2 && currentChapter.spineIndex + 1 < currentChapter.chapterCount) {
         void loadChapterIndex(currentChapter.spineIndex + 1, "start");
       }
       return;
@@ -437,11 +468,14 @@ function FlowReaderView() {
     if (!iframe || !doc || !currentChapter) return;
     const metrics = measureChapterPagination(doc, iframe, isPaginated);
     if (isPaginated) {
-      if (metrics.pageIndex > 0) {
-        goToPageInChapter(metrics.pageIndex - 1);
-      } else if (currentChapter.spineIndex > 0) {
-        void loadChapterIndex(currentChapter.spineIndex - 1, "end");
+      const scrollX = doc.defaultView?.scrollX ?? doc.documentElement.scrollLeft ?? 0;
+      if (metrics.pageIndex <= 0 || scrollX <= 8) {
+        if (currentChapter.spineIndex > 0) {
+          void loadChapterIndex(currentChapter.spineIndex - 1, "end");
+        }
+        return;
       }
+      goToPageInChapter(metrics.pageIndex - 1);
       return;
     }
     const viewH = Math.max(1, iframe.clientHeight);
@@ -556,6 +590,54 @@ function FlowReaderView() {
       }
     }
   }, [isPaginated, settings.ttsFollowPage, ttsActiveChunk]);
+
+  // Explicit "Okunan Cümleye Git" visual jump + pulse
+  useEffect(() => {
+    if (!pendingTtsJumpTarget || !currentChapter) return;
+    if (pendingTtsJumpTarget.spineIndex !== currentChapter.spineIndex) return;
+    const iframe = iframeRef.current;
+    const doc = iframe?.contentDocument;
+    if (!iframe || !doc || !doc.body) return;
+
+    const timer = window.setTimeout(() => {
+      let mark = doc.querySelector<HTMLElement>("mark.essvb-tts-active");
+      if (!mark) {
+        const bodyLen = (doc.body.textContent ?? "").length;
+        const start = Math.max(0, Math.min(bodyLen, pendingTtsJumpTarget.startOffset));
+        const end = Math.max(start + 1, Math.min(bodyLen, pendingTtsJumpTarget.endOffset + 24));
+        if (end > start) {
+          mark = wrapTextRangeInDoc(doc, start, end, "essvb-tts-active");
+        }
+      }
+      if (isPaginated) {
+        const metrics = measureChapterPagination(doc, iframe, true);
+        const targetPage = findPageForCharOffset(
+          doc,
+          iframe,
+          pendingTtsJumpTarget.startOffset,
+          true,
+          metrics.totalPages,
+        );
+        const stride = Math.max(1, iframe.clientWidth);
+        doc.defaultView?.scrollTo(targetPage * stride, 0);
+        syncMetricsAndPersist(false);
+      } else if (mark) {
+        mark.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+      if (mark) {
+        mark.classList.add("essvb-highlight-pulse");
+        window.setTimeout(() => mark?.classList.remove("essvb-highlight-pulse"), 1800);
+      }
+      clearPendingTtsJumpTarget();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [
+    clearPendingTtsJumpTarget,
+    currentChapter,
+    isPaginated,
+    pendingTtsJumpTarget,
+    syncMetricsAndPersist,
+  ]);
 
   const applyLandingHintToDoc = useCallback(
     (doc: Document, iframe: HTMLIFrameElement) => {
@@ -1239,76 +1321,249 @@ function FlowReaderView() {
               <>
                 <h3 style={{ margin: 0 }}>{translate(lang, "readerNotes")}</h3>
                 <div className="sidebar-list">
-                  {bookAnnotations.map((ann) => (
-                    <div
-                      key={ann.id}
-                      className="alert-box note-card-clickable"
-                      role="button"
-                      tabIndex={0}
-                      title={translate(lang, "notesJumpHint")}
-                      onClick={() => void jumpToAnnotation(ann)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          void jumpToAnnotation(ann);
-                        }
-                      }}
-                    >
+                  {bookAnnotations.map((ann) => {
+                    const globalPage = computeTtsGlobalPage(
+                      bookPageMap,
+                      ann.spineIndex,
+                      ann.startOffset,
+                    );
+                    const subNotes = parseAnnotationNotes(ann.noteText);
+                    const isAddingHere = addingNoteForId === ann.id;
+                    return (
                       <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          gap: "6px",
-                          alignItems: "center",
+                        key={ann.id}
+                        className="alert-box note-card-clickable"
+                        role="button"
+                        tabIndex={0}
+                        title={translate(lang, "notesJumpHint")}
+                        onClick={() => void jumpToAnnotation(ann)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            void jumpToAnnotation(ann);
+                          }
                         }}
                       >
                         <div
-                          style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}
-                        >
-                          <span
-                            className="swatch-dot"
-                            style={{
-                              width: "12px",
-                              height: "12px",
-                              backgroundColor: getHighlightToken(ann.color).swatchHex,
-                              flexShrink: 0,
-                            }}
-                          />
-                          <strong
-                            style={{
-                              fontSize: "12px",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                            }}
-                          >
-                            {ann.chapterTitle || `Bölüm ${ann.spineIndex + 1}`}
-                          </strong>
-                        </div>
-                        <button
-                          type="button"
-                          className="icon-btn danger"
-                          aria-label={translate(lang, "deleteShelf")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void deleteAnnotation(ann.id);
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: "6px",
+                            alignItems: "center",
                           }}
                         >
-                          <Trash2 size={12} />
-                        </button>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "6px",
+                              minWidth: 0,
+                              flex: 1,
+                            }}
+                          >
+                            <span
+                              className="swatch-dot"
+                              style={{
+                                width: "12px",
+                                height: "12px",
+                                backgroundColor: getHighlightToken(ann.color).swatchHex,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <strong
+                              style={{
+                                fontSize: "12px",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {ann.chapterTitle || `Bölüm ${ann.spineIndex + 1}`}
+                            </strong>
+                            <span className="chip" style={{ flexShrink: 0 }}>
+                              S. {globalPage}
+                            </span>
+                          </div>
+                          <div style={{ display: "flex", gap: "4px", flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label="Not ekle"
+                              title="Vurgulanan alıntıya ekstra not ekle"
+                              data-testid="add-extra-note-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingSubNote(null);
+                                if (isAddingHere) {
+                                  setAddingNoteForId(null);
+                                  setNewExtraNoteText("");
+                                } else {
+                                  setAddingNoteForId(ann.id);
+                                  setNewExtraNoteText("");
+                                }
+                              }}
+                            >
+                              <NotebookPen size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn danger"
+                              aria-label={translate(lang, "deleteShelf")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void deleteAnnotation(ann.id);
+                              }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+
+                        <blockquote
+                          style={{
+                            ...getNoteQuoteStyle(ann.color, ann.highlightStyle),
+                            fontSize: "12px",
+                          }}
+                        >
+                          {ann.quoteText}
+                        </blockquote>
+
+                        {subNotes.length > 0 && (
+                          <div className="extra-notes-list" onClick={(e) => e.stopPropagation()}>
+                            {subNotes.map((entry, idx) => {
+                              const isEditing =
+                                editingSubNote?.annId === ann.id && editingSubNote.index === idx;
+                              if (isEditing) {
+                                return (
+                                  <div key={idx} className="extra-note-editor">
+                                    <textarea
+                                      rows={2}
+                                      value={editingSubNote.text}
+                                      onChange={(e) =>
+                                        setEditingSubNote({
+                                          annId: ann.id,
+                                          index: idx,
+                                          text: e.target.value,
+                                        })
+                                      }
+                                      style={{ width: "100%", fontSize: "12px" }}
+                                    />
+                                    <div style={{ display: "flex", gap: "4px", justifyContent: "flex-end" }}>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingSubNote(null)}
+                                      >
+                                        <X size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="primary"
+                                        onClick={() => {
+                                          const nextNoteText = updateExtraNoteAt(
+                                            ann.noteText,
+                                            idx,
+                                            editingSubNote.text,
+                                          );
+                                          void updateAnnotation(
+                                            ann.id,
+                                            nextNoteText,
+                                            ann.color,
+                                            ann.highlightStyle,
+                                          );
+                                          setEditingSubNote(null);
+                                        }}
+                                      >
+                                        <Check size={12} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div key={idx} className="extra-note-item">
+                                  <span style={{ flex: 1, whiteSpace: "pre-wrap" }}>{entry}</span>
+                                  <div style={{ display: "flex", gap: "2px", flexShrink: 0 }}>
+                                    <button
+                                      type="button"
+                                      className="icon-btn"
+                                      aria-label="Ekstra notu düzenle"
+                                      onClick={() =>
+                                        setEditingSubNote({ annId: ann.id, index: idx, text: entry })
+                                      }
+                                    >
+                                      <Edit3 size={11} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="icon-btn danger"
+                                      aria-label="Ekstra notu sil"
+                                      onClick={() => {
+                                        const nextNoteText = removeExtraNoteAt(ann.noteText, idx);
+                                        void updateAnnotation(
+                                          ann.id,
+                                          nextNoteText,
+                                          ann.color,
+                                          ann.highlightStyle,
+                                        );
+                                      }}
+                                    >
+                                      <Trash2 size={11} />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {isAddingHere && (
+                          <div
+                            className="extra-note-editor"
+                            onClick={(e) => e.stopPropagation()}
+                            data-testid="extra-note-composer"
+                          >
+                            <textarea
+                              rows={2}
+                              value={newExtraNoteText}
+                              onChange={(e) => setNewExtraNoteText(e.target.value)}
+                              placeholder="Ekstra notunuzu yazın..."
+                              style={{ width: "100%", fontSize: "12px" }}
+                            />
+                            <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAddingNoteForId(null);
+                                  setNewExtraNoteText("");
+                                }}
+                              >
+                                {translate(lang, "cancel")}
+                              </button>
+                              <button
+                                type="button"
+                                className="primary"
+                                data-testid="save-extra-note-btn"
+                                onClick={() => {
+                                  if (!newExtraNoteText.trim()) return;
+                                  const combined = appendExtraNote(ann.noteText, newExtraNoteText);
+                                  void updateAnnotation(
+                                    ann.id,
+                                    combined,
+                                    ann.color,
+                                    ann.highlightStyle,
+                                  );
+                                  setAddingNoteForId(null);
+                                  setNewExtraNoteText("");
+                                }}
+                              >
+                                {translate(lang, "save")}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <blockquote
-                        style={{
-                          ...getNoteQuoteStyle(ann.color, ann.highlightStyle),
-                          fontSize: "12px",
-                        }}
-                      >
-                        {ann.quoteText}
-                      </blockquote>
-                      {ann.noteText && (
-                        <p style={{ margin: "4px 0 0", fontSize: "13px" }}>{ann.noteText}</p>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </>
             )}
@@ -1568,6 +1823,11 @@ function FlowReaderView() {
           chromeVisible={chromeVisible}
           currentPage={globalPageStats.currentGlobalPage}
           totalPages={globalPageStats.totalGlobalPages}
+          canGoPrevPage={globalPageStats.currentGlobalPage > 1 || currentChapter.spineIndex > 0}
+          canGoNextPage={
+            globalPageStats.currentGlobalPage < globalPageStats.totalGlobalPages ||
+            currentChapter.spineIndex + 1 < currentChapter.chapterCount
+          }
           isBookmarked={isCurrentPageBookmarked}
           canHistoryBack={historyCounts.back > 0}
           canHistoryForward={historyCounts.forward > 0}
@@ -1596,6 +1856,7 @@ function FlowReaderView() {
           onJumpToPage={(pageNum) => void jumpToGlobalPage(pageNum)}
           onUpdateSettings={updateSettings}
           onOpenTeleprompter={() => setTeleprompterOpen(true)}
+          onJumpToTtsSentence={() => void jumpVisualToTtsLocation()}
           onTtsPlayPause={() => {
             if (ttsState === "playing") pauseTts();
             else if (ttsState === "paused") void resumeTts();
@@ -1609,124 +1870,154 @@ function FlowReaderView() {
 
       {/* Desktop TTS Control Dock */}
       {!isMobileShell && chromeVisible && (
-        <div className="tts-bar" role="region" aria-label={translate(lang, "ttsTitle")}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <Volume2 size={16} aria-hidden="true" />
-            <strong>{translate(lang, "ttsTitle")}</strong>
-            <button
-              type="button"
-              className="tts-status-pill"
-              onClick={() => void jumpVisualToTtsLocation()}
-              title={translate(lang, "ttsJumpToVoice", {
-                page: activeBook.ttsPageNumber || 1,
-              })}
-              data-testid="tts-page-badge"
-            >
-              <Headphones size={12} style={{ marginRight: "4px", verticalAlign: "-1px" }} />
-              {translate(lang, "ttsPageBadge", {
-                page: activeBook.ttsPageNumber || 1,
-              })}
-            </button>
-            <span className="chip">
-              {translate(lang, "ttsProviderActive")}: {ttsActiveVoice || settings.ttsProvider}
-            </span>
-            {ttsChunks.length > 0 && (
-              <span className="chip">
-                {translate(lang, "ttsChunkStatus", {
-                  current: ttsChunkIndex + 1,
-                  total: ttsChunks.length,
-                })}
-              </span>
-            )}
-            {ttsError && (
-              <span style={{ color: "var(--danger)", fontSize: "12px" }}>{ttsError}</span>
-            )}
-          </div>
+        <div
+          className="tts-bar"
+          role="region"
+          aria-label={translate(lang, "ttsTitle")}
+          style={{ flexDirection: "column", alignItems: "stretch" }}
+        >
+          <TtsDependencyAlertBox
+            onRetryPlay={() => void resumeOrStartTtsFromSaved()}
+            onOpenSettings={() => openSettings("tts")}
+          />
 
-          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-            {ttsState === "idle" || ttsState === "error" ? (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <Volume2 size={16} aria-hidden="true" />
+              <strong>{translate(lang, "ttsTitle")}</strong>
               <button
                 type="button"
-                className="primary"
-                onClick={() => void resumeOrStartTtsFromSaved()}
-                data-testid="tts-play-chapter-btn"
-                title={translate(lang, "ttsResumeSaved")}
+                className="tts-status-pill"
+                onClick={() => void jumpVisualToTtsLocation()}
+                title={translate(lang, "ttsJumpToVoice", {
+                  page: activeBook.ttsPageNumber || 1,
+                })}
+                data-testid="tts-page-badge"
               >
-                <Play size={14} />
-                {translate(lang, "ttsPlay")}
+                <Headphones size={12} style={{ marginRight: "4px", verticalAlign: "-1px" }} />
+                {translate(lang, "ttsPageBadge", {
+                  page: activeBook.ttsPageNumber || 1,
+                })}
               </button>
-            ) : ttsState === "paused" ? (
-              <button type="button" className="primary" onClick={() => void resumeTts()}>
-                <Play size={14} />
-                {translate(lang, "ttsResume")}
+              <span className="chip">
+                {translate(lang, "ttsProviderActive")}: {ttsActiveVoice || settings.ttsProvider}
+              </span>
+              {ttsChunks.length > 0 && (
+                <span className="chip">
+                  {translate(lang, "ttsChunkStatus", {
+                    current: ttsChunkIndex + 1,
+                    total: ttsChunks.length,
+                  })}
+                </span>
+              )}
+              {ttsError && (
+                <span style={{ color: "var(--danger)", fontSize: "12px" }}>{ttsError}</span>
+              )}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              {ttsState === "idle" || ttsState === "error" ? (
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => void resumeOrStartTtsFromSaved()}
+                  data-testid="tts-play-chapter-btn"
+                  title={translate(lang, "ttsResumeSaved")}
+                >
+                  <Play size={14} />
+                  {translate(lang, "ttsPlay")}
+                </button>
+              ) : ttsState === "paused" ? (
+                <button type="button" className="primary" onClick={() => void resumeTts()}>
+                  <Play size={14} />
+                  {translate(lang, "ttsResume")}
+                </button>
+              ) : (
+                <button type="button" onClick={pauseTts}>
+                  <Pause size={14} />
+                  {translate(lang, "ttsPause")}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void jumpVisualToTtsLocation()}
+                data-testid="tts-jump-sentence-btn"
+                title="Okunan aktif cümleye ve sayfaya git"
+              >
+                <Crosshair size={14} />
+                Okunan Cümleye Git
               </button>
-            ) : (
-              <button type="button" onClick={pauseTts}>
-                <Pause size={14} />
-                {translate(lang, "ttsPause")}
+
+              <button
+                type="button"
+                onClick={handleMoveTtsHere}
+                data-testid="tts-move-here-btn"
+                title={translate(lang, "ttsMoveHere")}
+              >
+                <Navigation size={14} />
+                {translate(lang, "ttsMoveHere")}
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={handleMoveTtsHere}
-              data-testid="tts-move-here-btn"
-              title={translate(lang, "ttsMoveHere")}
-            >
-              <Navigation size={14} />
-              {translate(lang, "ttsMoveHere")}
-            </button>
+              <button
+                type="button"
+                disabled={ttsState === "idle" || ttsChunkIndex <= 0}
+                onClick={() => void prevTtsChunk()}
+                aria-label={translate(lang, "ttsPrev")}
+              >
+                <SkipBack size={14} />
+              </button>
+              <button
+                type="button"
+                disabled={ttsState === "idle" || ttsChunkIndex + 1 >= ttsChunks.length}
+                onClick={() => void nextTtsChunk()}
+                aria-label={translate(lang, "ttsNext")}
+              >
+                <SkipForward size={14} />
+              </button>
+              <button
+                type="button"
+                disabled={ttsState === "idle"}
+                onClick={stopTts}
+                aria-label={translate(lang, "ttsStop")}
+              >
+                <Square size={14} />
+                {translate(lang, "ttsStop")}
+              </button>
 
-            <button
-              type="button"
-              disabled={ttsState === "idle" || ttsChunkIndex <= 0}
-              onClick={() => void prevTtsChunk()}
-              aria-label={translate(lang, "ttsPrev")}
-            >
-              <SkipBack size={14} />
-            </button>
-            <button
-              type="button"
-              disabled={ttsState === "idle" || ttsChunkIndex + 1 >= ttsChunks.length}
-              onClick={() => void nextTtsChunk()}
-              aria-label={translate(lang, "ttsNext")}
-            >
-              <SkipForward size={14} />
-            </button>
-            <button
-              type="button"
-              disabled={ttsState === "idle"}
-              onClick={stopTts}
-              aria-label={translate(lang, "ttsStop")}
-            >
-              <Square size={14} />
-              {translate(lang, "ttsStop")}
-            </button>
+              <button
+                type="button"
+                onClick={() => setTeleprompterOpen(true)}
+                data-testid="open-teleprompter-btn"
+                title="Teleprompter, Emel/Ahmet Nöral Sesler, Uyku Zamanlayıcı & Çevrimdışı İndirme"
+              >
+                <AudioLines size={14} />
+                Teleprompter / Sesler
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setTeleprompterOpen(true)}
-              data-testid="open-teleprompter-btn"
-              title="Teleprompter, Emel/Ahmet Nöral Sesler, Uyku Zamanlayıcı & Çevrimdışı İndirme"
-            >
-              <AudioLines size={14} />
-              Teleprompter / Sesler
-            </button>
-
-            <label
-              style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "12px" }}
-            >
-              {translate(lang, "ttsSpeed")}: {settings.ttsRate.toFixed(1)}x
-              <input
-                type="range"
-                min={0.5}
-                max={2.5}
-                step={0.1}
-                value={settings.ttsRate}
-                onChange={(e) => void updateSettings({ ttsRate: Number(e.target.value) })}
-                aria-label={translate(lang, "ttsSpeed")}
-              />
-            </label>
+              <label
+                style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "12px" }}
+              >
+                {translate(lang, "ttsSpeed")}: {settings.ttsRate.toFixed(1)}x
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2.5}
+                  step={0.1}
+                  value={settings.ttsRate}
+                  onChange={(e) => void updateSettings({ ttsRate: Number(e.target.value) })}
+                  aria-label={translate(lang, "ttsSpeed")}
+                />
+              </label>
+            </div>
           </div>
         </div>
       )}

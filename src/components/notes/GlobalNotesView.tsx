@@ -1,7 +1,13 @@
 import { useState } from "react";
-import { BookOpen, Download, Edit3, Search, Trash2 } from "lucide-react";
+import { BookOpen, Check, Download, Edit3, NotebookPen, Search, Trash2, X } from "lucide-react";
 import { translate } from "../../i18n";
 import { useAppStore } from "../../store/useAppStore";
+import {
+  appendExtraNote,
+  parseAnnotationNotes,
+  removeExtraNoteAt,
+  updateExtraNoteAt,
+} from "../../utils/annotationNotes";
 import { getHighlightToken, getNoteQuoteStyle } from "../../utils/highlights";
 
 export function GlobalNotesView() {
@@ -17,8 +23,13 @@ export function GlobalNotesView() {
 
   const [bookFilter, setBookFilter] = useState("");
   const [search, setSearch] = useState("");
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editText, setEditText] = useState("");
+  const [addingNoteForId, setAddingNoteForId] = useState<string | null>(null);
+  const [newNoteText, setNewNoteText] = useState("");
+  const [editingSubNote, setEditingSubNote] = useState<{
+    annId: string;
+    index: number;
+    text: string;
+  } | null>(null);
 
   const handleFilterChange = (nextBook: string, nextSearch: string) => {
     setBookFilter(nextBook);
@@ -76,13 +87,15 @@ export function GlobalNotesView() {
             {notes.map((ann) => {
               const targetBook = books.find((b) => b.id === ann.bookId);
               const colorToken = getHighlightToken(ann.color);
+              const subNotes = parseAnnotationNotes(ann.noteText);
+              const isAddingHere = addingNoteForId === ann.id;
               return (
                 <article
                   key={ann.id}
                   className={`alert-box ${targetBook ? "note-card-clickable" : ""}`}
                   title={targetBook ? translate(lang, "notesJumpHint") : undefined}
                   onClick={() => {
-                    if (targetBook && editingId !== ann.id) {
+                    if (targetBook && editingSubNote?.annId !== ann.id && !isAddingHere) {
                       void jumpToAnnotation(ann);
                     }
                   }}
@@ -135,12 +148,18 @@ export function GlobalNotesView() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setEditingId(ann.id);
-                          setEditText(ann.noteText);
+                          setEditingSubNote(null);
+                          if (isAddingHere) {
+                            setAddingNoteForId(null);
+                            setNewNoteText("");
+                          } else {
+                            setAddingNoteForId(ann.id);
+                            setNewNoteText("");
+                          }
                         }}
                       >
-                        <Edit3 size={14} />
-                        {translate(lang, "actionEdit")}
+                        <NotebookPen size={14} />
+                        Not Ekle
                       </button>
                       <button
                         type="button"
@@ -160,33 +179,130 @@ export function GlobalNotesView() {
                     {ann.quoteText}
                   </blockquote>
 
-                  {editingId === ann.id ? (
+                  {subNotes.length > 0 && (
+                    <div className="extra-notes-list" onClick={(e) => e.stopPropagation()}>
+                      {subNotes.map((entry, idx) => {
+                        const isEditing =
+                          editingSubNote?.annId === ann.id && editingSubNote.index === idx;
+                        if (isEditing) {
+                          return (
+                            <div key={idx} className="extra-note-editor">
+                              <textarea
+                                rows={2}
+                                value={editingSubNote.text}
+                                onChange={(e) =>
+                                  setEditingSubNote({
+                                    annId: ann.id,
+                                    index: idx,
+                                    text: e.target.value,
+                                  })
+                                }
+                                style={{ width: "100%" }}
+                              />
+                              <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+                                <button type="button" onClick={() => setEditingSubNote(null)}>
+                                  <X size={13} />
+                                  {translate(lang, "cancel")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="primary"
+                                  onClick={() => {
+                                    const next = updateExtraNoteAt(
+                                      ann.noteText,
+                                      idx,
+                                      editingSubNote.text,
+                                    );
+                                    void updateAnnotation(
+                                      ann.id,
+                                      next,
+                                      ann.color,
+                                      ann.highlightStyle,
+                                    );
+                                    setEditingSubNote(null);
+                                  }}
+                                >
+                                  <Check size={13} />
+                                  {translate(lang, "save")}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div key={idx} className="extra-note-item">
+                            <span style={{ flex: 1, whiteSpace: "pre-wrap" }}>{entry}</span>
+                            <div style={{ display: "flex", gap: "4px", flexShrink: 0 }}>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                aria-label="Notu düzenle"
+                                onClick={() =>
+                                  setEditingSubNote({ annId: ann.id, index: idx, text: entry })
+                                }
+                              >
+                                <Edit3 size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn danger"
+                                aria-label="Notu sil"
+                                onClick={() => {
+                                  const next = removeExtraNoteAt(ann.noteText, idx);
+                                  void updateAnnotation(
+                                    ann.id,
+                                    next,
+                                    ann.color,
+                                    ann.highlightStyle,
+                                  );
+                                }}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {isAddingHere && (
                     <div
-                      style={{ display: "flex", gap: "6px", marginTop: "6px" }}
+                      className="extra-note-editor"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <input
-                        type="text"
-                        value={editText}
-                        onChange={(e) => setEditText(e.target.value)}
-                        style={{ flex: 1 }}
+                      <textarea
+                        rows={2}
+                        value={newNoteText}
+                        onChange={(e) => setNewNoteText(e.target.value)}
+                        placeholder="Ekstra notunuzu yazın..."
+                        style={{ width: "100%" }}
                       />
-                      <button
-                        type="button"
-                        className="primary"
-                        onClick={() => {
-                          void updateAnnotation(ann.id, editText, ann.color, ann.highlightStyle);
-                          setEditingId(null);
-                        }}
-                      >
-                        {translate(lang, "save")}
-                      </button>
-                      <button type="button" onClick={() => setEditingId(null)}>
-                        {translate(lang, "cancel")}
-                      </button>
+                      <div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddingNoteForId(null);
+                            setNewNoteText("");
+                          }}
+                        >
+                          {translate(lang, "cancel")}
+                        </button>
+                        <button
+                          type="button"
+                          className="primary"
+                          onClick={() => {
+                            if (!newNoteText.trim()) return;
+                            const next = appendExtraNote(ann.noteText, newNoteText);
+                            void updateAnnotation(ann.id, next, ann.color, ann.highlightStyle);
+                            setAddingNoteForId(null);
+                            setNewNoteText("");
+                          }}
+                        >
+                          {translate(lang, "save")}
+                        </button>
+                      </div>
                     </div>
-                  ) : (
-                    ann.noteText && <p style={{ margin: "4px 0 0" }}>{ann.noteText}</p>
                   )}
                 </article>
               );

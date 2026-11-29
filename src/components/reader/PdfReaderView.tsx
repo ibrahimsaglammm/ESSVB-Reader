@@ -23,6 +23,7 @@ import { getApiBridge, isMobileDevice } from "../../services/tauriBridge";
 import { useAppStore } from "../../store/useAppStore";
 import { FloatingReaderPanel } from "./FloatingReaderPanel";
 import { MobileReaderChrome } from "./MobileReaderChrome";
+import { TtsDependencyAlertBox } from "./TtsDependencyAlertBox";
 import { TtsTeleprompterModal } from "./TtsTeleprompterModal";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -43,6 +44,7 @@ export function PdfReaderView() {
   const bookBookmarks = useAppStore((s) => s.bookBookmarks);
   const ttsState = useAppStore((s) => s.ttsState);
   const ttsActiveVoice = useAppStore((s) => s.ttsActiveVoice);
+  const openSettings = useAppStore((s) => s.openSettings);
 
   const setActiveView = useAppStore((s) => s.setActiveView);
   const saveReaderProgress = useAppStore((s) => s.saveReaderProgress);
@@ -691,43 +693,62 @@ export function PdfReaderView() {
       )}
 
       {!isMobileShell && chromeVisible && (
-        <div className="tts-bar" role="region" aria-label={translate(lang, "ttsTitle")}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <Volume2 size={16} />
-            <span className="tts-status-pill">
-              <Headphones size={12} style={{ marginRight: "4px", verticalAlign: "-1px" }} />
-              {ttsActiveVoice || settings.ttsProvider}
-            </span>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            {ttsState === "idle" || ttsState === "error" ? (
-              <button type="button" className="primary" onClick={() => void handleSpeakPdfPage()}>
-                <Play size={14} />
-                {translate(lang, "ttsPlay")}
+        <div
+          className="tts-bar"
+          role="region"
+          aria-label={translate(lang, "ttsTitle")}
+          style={{ flexDirection: "column", alignItems: "stretch" }}
+        >
+          <TtsDependencyAlertBox
+            onRetryPlay={() => void handleSpeakPdfPage()}
+            onOpenSettings={() => openSettings("tts")}
+          />
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <Volume2 size={16} />
+              <span className="tts-status-pill">
+                <Headphones size={12} style={{ marginRight: "4px", verticalAlign: "-1px" }} />
+                {ttsActiveVoice || settings.ttsProvider}
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              {ttsState === "idle" || ttsState === "error" ? (
+                <button type="button" className="primary" onClick={() => void handleSpeakPdfPage()}>
+                  <Play size={14} />
+                  {translate(lang, "ttsPlay")}
+                </button>
+              ) : ttsState === "paused" ? (
+                <button type="button" className="primary" onClick={() => void resumeTts()}>
+                  <Play size={14} />
+                  {translate(lang, "ttsResume")}
+                </button>
+              ) : (
+                <button type="button" onClick={pauseTts}>
+                  <Pause size={14} />
+                  {translate(lang, "ttsPause")}
+                </button>
+              )}
+              <button type="button" disabled={ttsState === "idle"} onClick={stopTts}>
+                <Square size={14} />
+                {translate(lang, "ttsStop")}
               </button>
-            ) : ttsState === "paused" ? (
-              <button type="button" className="primary" onClick={() => void resumeTts()}>
-                <Play size={14} />
-                {translate(lang, "ttsResume")}
+              <button
+                type="button"
+                onClick={() => setTeleprompterOpen(true)}
+                data-testid="open-teleprompter-btn"
+              >
+                <AudioLines size={14} />
+                Teleprompter / Sesler
               </button>
-            ) : (
-              <button type="button" onClick={pauseTts}>
-                <Pause size={14} />
-                {translate(lang, "ttsPause")}
-              </button>
-            )}
-            <button type="button" disabled={ttsState === "idle"} onClick={stopTts}>
-              <Square size={14} />
-              {translate(lang, "ttsStop")}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTeleprompterOpen(true)}
-              data-testid="open-teleprompter-btn"
-            >
-              <AudioLines size={14} />
-              Teleprompter / Sesler
-            </button>
+            </div>
           </div>
         </div>
       )}

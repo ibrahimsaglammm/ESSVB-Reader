@@ -8,7 +8,12 @@ export interface TtsQueueCallbacks {
   speakDirect?: (
     text: string,
     rate: number,
-  ) => Promise<{ status: "done" | "stopped" | "paused"; voiceName: string; charOffset?: number }>;
+  ) => Promise<{
+    status: "started" | "done" | "stopped" | "paused";
+    voiceName: string;
+    charOffset?: number;
+    utteranceId?: string;
+  }>;
   pauseDirect?: () => Promise<void>;
   resumeDirect?: () => Promise<void>;
   stopDirect?: () => Promise<void>;
@@ -40,6 +45,7 @@ export class TtsQueueController {
   private directActive = false;
   private directNeedsReplayOnResume = false;
   private directPauseCharOffset = 0;
+  private directWaiterAbort: ((status: "paused" | "stopped") => void) | null = null;
   private loopRange: { start: number; end: number } | null = null;
   private prefetchCache = new Map<number, Promise<TtsSynthesisResponse>>();
   private readonly callbacks: TtsQueueCallbacks;
@@ -95,7 +101,9 @@ export class TtsQueueController {
   public pause(): void {
     if (this.state !== "playing") return;
     if (this.directActive && this.callbacks.speakDirect) {
+      this.directNeedsReplayOnResume = true;
       this.setState("paused");
+      this.directWaiterAbort?.("paused");
       void this.callbacks.pauseDirect?.();
       return;
     }
@@ -150,6 +158,8 @@ export class TtsQueueController {
     this.runToken += 1;
     this.directNeedsReplayOnResume = false;
     this.directPauseCharOffset = 0;
+    this.directWaiterAbort?.("stopped");
+    this.directWaiterAbort = null;
     this.prefetchCache.clear();
     this.loopRange = null;
     if (this.directActive) {
@@ -186,6 +196,8 @@ export class TtsQueueController {
     this.directActive = false;
     this.directNeedsReplayOnResume = false;
     this.directPauseCharOffset = 0;
+    this.directWaiterAbort?.("stopped");
+    this.directWaiterAbort = null;
     this.prefetchCache.clear();
     if (this.audio) {
       this.audio.pause();
@@ -228,6 +240,7 @@ export class TtsQueueController {
     const token = ++this.runToken;
     this.currentIndex = index;
     this.directNeedsReplayOnResume = false;
+    this.directWaiterAbort?.("stopped");
     if (this.audio) {
       this.audio.onended = null;
       this.audio.onerror = null;
@@ -306,6 +319,62 @@ export class TtsQueueController {
     }
   }
 
+  private waitForDirectUtterance(
+    utteranceId: string,
+    token: number,
+  ): Promise<{ status: "done" | "stopped" | "paused"; charOffset?: number }> {
+    this.directWaiterAbort?.("stopped");
+    return new Promise((resolve, reject) => {
+      if (typeof window === "undefined") {
+        resolve({ status: "done", charOffset: 0 });
+        return;
+      }
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener("essvb-tts-utterance", onUtterance);
+        if (this.directWaiterAbort === abortWaiter) {
+          this.directWaiterAbort = null;
+        }
+      };
+      const abortWaiter = (status: "paused" | "stopped") => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({ status, charOffset: 0 });
+      };
+      const onUtterance = (ev: Event) => {
+        if (settled) return;
+        const detail = (
+          ev as CustomEvent<{
+            utteranceId?: string;
+            status?: "done" | "stopped" | "paused" | "error";
+            charOffset?: number;
+            message?: string;
+          }>
+        ).detail;
+        if (!detail || (detail.utteranceId && detail.utteranceId !== utteranceId)) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        if (token !== this.runToken) {
+          resolve({ status: "stopped", charOffset: 0 });
+          return;
+        }
+        if (detail.status === "error") {
+          reject(new Error(detail.message || "Cihaz seslendirme hatası"));
+          return;
+        }
+        resolve({
+          status: detail.status === "paused" || detail.status === "stopped" ? detail.status : "done",
+          charOffset: detail.charOffset ?? 0,
+        });
+      };
+      this.directWaiterAbort = abortWaiter;
+      window.addEventListener("essvb-tts-utterance", onUtterance);
+    });
+  }
+
   private async playDirectChunk(
     chunk: TextChunk,
     index: number,
@@ -314,6 +383,7 @@ export class TtsQueueController {
   ): Promise<void> {
     if (!this.callbacks.speakDirect) return;
     this.directActive = true;
+    this.directWaiterAbort?.("stopped");
     const textToSpeak =
       sliceOffset > 0 && sliceOffset < chunk.text.length
         ? chunk.text.slice(sliceOffset).trim() || chunk.text
@@ -328,9 +398,18 @@ export class TtsQueueController {
     });
     this.setState("playing");
     try {
-      const res = await this.callbacks.speakDirect(textToSpeak, this.rate);
+      const initial = await this.callbacks.speakDirect(textToSpeak, this.rate);
       if (token !== this.runToken) return;
-      if (res.status === "paused" || (res.status === "stopped" && this.state === "paused")) {
+      if (this.getState() === "paused") {
+        this.directNeedsReplayOnResume = true;
+        return;
+      }
+      const res =
+        initial.status === "started"
+          ? await this.waitForDirectUtterance(initial.utteranceId ?? "", token)
+          : initial;
+      if (token !== this.runToken) return;
+      if (res.status === "paused" || (res.status === "stopped" && this.getState() === "paused")) {
         this.directNeedsReplayOnResume = true;
         this.directPauseCharOffset = sliceOffset + Math.max(0, res.charOffset ?? 0);
         this.setState("paused");

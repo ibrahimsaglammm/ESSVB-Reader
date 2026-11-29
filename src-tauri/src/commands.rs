@@ -540,11 +540,45 @@ pub fn list_offline_voice_packs_cmd(
 
 #[tauri::command]
 pub async fn download_offline_voice_pack_cmd(
+    app: AppHandle,
     state: State<'_, AppState>,
     voice_id: String,
     user_confirmed: bool,
 ) -> Result<OfflineVoicePackInfo, AppError> {
-    download_offline_voice_pack(state.tts.base_dir(), &voice_id, user_confirmed).await
+    download_offline_voice_pack(state.tts.base_dir(), &voice_id, user_confirmed, Some(&app)).await
+}
+
+#[tauri::command]
+pub async fn check_tts_dependencies_cmd(
+    state: State<'_, AppState>,
+    provider_override: Option<String>,
+) -> Result<crate::tts::provider::TtsDependencyReport, AppError> {
+    let settings = load_settings(&state.db)?;
+    Ok(state
+        .tts
+        .check_dependencies(provider_override.as_deref(), &settings)
+        .await)
+}
+
+#[tauri::command]
+pub async fn install_tts_dependencies_cmd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+    voice_id: Option<String>,
+    user_confirmed: bool,
+) -> Result<crate::tts::provider::TtsDependencyReport, AppError> {
+    let settings = load_settings(&state.db)?;
+    state
+        .tts
+        .install_dependencies(
+            &app,
+            &provider_id,
+            voice_id.as_deref(),
+            user_confirmed,
+            &settings,
+        )
+        .await
 }
 
 #[tauri::command]
@@ -682,80 +716,112 @@ pub async fn import_book_bytes(
 }
 
 #[tauri::command]
-pub fn mobile_tts_info(app: AppHandle) -> Result<MobileTtsInfo, AppError> {
-    app.essvb_tts()
-        .get_info()
-        .map_err(|e| AppError::Tts(e.to_string()))
+pub async fn mobile_tts_info(app: AppHandle) -> Result<MobileTtsInfo, AppError> {
+    tokio::task::spawn_blocking(move || {
+        app.essvb_tts()
+            .get_info()
+            .map_err(|e| AppError::Tts(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Tts(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn mobile_tts_list_voices(app: AppHandle) -> Result<Vec<MobileVoiceDto>, AppError> {
-    app.essvb_tts()
-        .list_voices()
-        .map(|r| r.voices)
-        .map_err(|e| AppError::Tts(e.to_string()))
+pub async fn mobile_tts_list_voices(app: AppHandle) -> Result<Vec<MobileVoiceDto>, AppError> {
+    tokio::task::spawn_blocking(move || {
+        app.essvb_tts()
+            .list_voices()
+            .map(|r| r.voices)
+            .map_err(|e| AppError::Tts(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Tts(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn mobile_tts_open_settings(app: AppHandle) -> Result<(), AppError> {
-    app.essvb_tts()
-        .open_tts_settings()
-        .map_err(|e| AppError::Tts(e.to_string()))
+pub async fn mobile_tts_open_settings(app: AppHandle) -> Result<(), AppError> {
+    tokio::task::spawn_blocking(move || {
+        app.essvb_tts()
+            .open_tts_settings()
+            .map_err(|e| AppError::Tts(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Tts(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn mobile_tts_speak_chunk(
+pub async fn mobile_tts_speak_chunk(
     app: AppHandle,
     text: String,
     rate: f32,
     lang: String,
     voice_id: Option<String>,
 ) -> Result<SpeakChunkResponse, AppError> {
-    app.essvb_tts()
-        .speak_chunk(SpeakChunkRequest {
-            text,
-            rate,
-            lang,
-            voice_id: voice_id.unwrap_or_default(),
-        })
-        .map_err(|e| AppError::Tts(e.to_string()))
+    tokio::task::spawn_blocking(move || {
+        app.essvb_tts()
+            .speak_chunk(SpeakChunkRequest {
+                text,
+                rate,
+                lang,
+                voice_id: voice_id.unwrap_or_default(),
+            })
+            .map_err(|e| AppError::Tts(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Tts(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn mobile_tts_pause(app: AppHandle) -> Result<(), AppError> {
-    app.essvb_tts()
-        .pause()
-        .map_err(|e| AppError::Tts(e.to_string()))
+pub async fn mobile_tts_pause(app: AppHandle) -> Result<(), AppError> {
+    tokio::task::spawn_blocking(move || {
+        app.essvb_tts()
+            .pause()
+            .map_err(|e| AppError::Tts(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Tts(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn mobile_tts_resume(app: AppHandle) -> Result<(), AppError> {
-    app.essvb_tts()
-        .resume()
-        .map_err(|e| AppError::Tts(e.to_string()))
+pub async fn mobile_tts_resume(app: AppHandle) -> Result<(), AppError> {
+    tokio::task::spawn_blocking(move || {
+        app.essvb_tts()
+            .resume()
+            .map_err(|e| AppError::Tts(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Tts(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn mobile_tts_stop(app: AppHandle) -> Result<(), AppError> {
-    app.essvb_tts()
-        .stop()
-        .map_err(|e| AppError::Tts(e.to_string()))
+pub async fn mobile_tts_stop(app: AppHandle) -> Result<(), AppError> {
+    tokio::task::spawn_blocking(move || {
+        app.essvb_tts()
+            .stop()
+            .map_err(|e| AppError::Tts(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Tts(e.to_string()))?
 }
 
 #[tauri::command]
-pub fn mobile_tts_update_now_playing(
+pub async fn mobile_tts_update_now_playing(
     app: AppHandle,
     title: String,
     author: String,
     chapter: String,
     playing: bool,
 ) -> Result<(), AppError> {
-    app.essvb_tts()
-        .update_now_playing(NowPlayingRequest {
-            title,
-            author,
-            chapter,
-            playing,
-        })
-        .map_err(|e| AppError::Tts(e.to_string()))
+    tokio::task::spawn_blocking(move || {
+        app.essvb_tts()
+            .update_now_playing(NowPlayingRequest {
+                title,
+                author,
+                chapter,
+                playing,
+            })
+            .map_err(|e| AppError::Tts(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::Tts(e.to_string()))?
 }

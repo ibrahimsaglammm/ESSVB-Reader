@@ -782,7 +782,7 @@ textarea {
   position: fixed;
   bottom: 18px;
   right: 18px;
-  z-index: 80;
+  z-index: 120;
   padding: 10px 14px;
   border-radius: 8px;
   background: var(--surface);
@@ -1212,10 +1212,9 @@ textarea {
   gap: 8px;
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(26, 28, 34, 0.96);
+  background: rgba(24, 26, 32, 0.98);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(10px);
 }
 
 .mobile-style-pill-btn {
@@ -1260,10 +1259,9 @@ textarea {
   gap: 2px;
   padding: 6px 8px;
   border-radius: 14px;
-  background: rgba(26, 28, 34, 0.97);
+  background: rgba(24, 26, 32, 0.98);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(10px);
 }
 
 .mobile-sel-action-btn {
@@ -1307,9 +1305,8 @@ textarea {
   align-items: center;
   justify-content: space-between;
   padding: max(8px, env(safe-area-inset-top)) 14px 10px 14px;
-  background: rgba(24, 26, 32, 0.94);
+  background: rgba(24, 26, 32, 0.97);
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(12px);
 }
 
 .mobile-bar-icon-btn {
@@ -1342,11 +1339,10 @@ textarea {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 16px;
-  background: rgba(30, 32, 39, 0.95);
+  background: rgba(26, 28, 35, 0.98);
   color: #f9fafb;
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(12px);
 }
 
 .mobile-mini-audio-pill.above-sheet {
@@ -1443,11 +1439,10 @@ textarea {
   right: 0;
   bottom: 0;
   z-index: 44;
-  background: rgba(24, 26, 32, 0.96);
+  background: rgba(22, 24, 30, 0.98);
   color: #f3f4f6;
   border-top: 1px solid rgba(255, 255, 255, 0.12);
   padding: 10px 14px max(10px, env(safe-area-inset-bottom)) 14px;
-  backdrop-filter: blur(14px);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1857,4 +1852,133 @@ textarea {
 .teleprompter-voice-row.selected {
   border-color: #14b8a6;
   background: rgba(20, 184, 166, 0.16);
+}
+
+/* Red Missing TTS Dependency Warning Box */
+.tts-dependency-alert {
+  border: 1.5px solid #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.tts-dependency-alert.compact {
+  padding: 8px 10px;
+  font-size: 12px;
+}
+
+.tts-dep-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tts-dep-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #ef4444;
+  font-size: 13px;
+}
+
+.tts-dep-summary {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ef4444;
+}
+
+.tts-dep-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: #ef4444;
+}
+
+.tts-dep-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tts-dep-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #ef4444;
+}
+
+.tts-dep-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.22);
+  overflow: hidden;
+}
+
+.tts-dep-progress-fill {
+  height: 100%;
+  background: #ef4444;
+  transition: width 0.2s ease;
+}
+
+.tts-dep-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tts-dep-install-btn {
+  background: #dc2626;
+  border-color: #b91c1c;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.tts-dep-fallback-btn {
+  background: transparent;
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #ef4444;
+}
+
+/* Extra notes under highlights in Book Notes panel */
+.extra-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.extra-note-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 75%, var(--bg));
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.extra-note-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 65%, var(--bg));
+  border: 1px dashed var(--accent);
 }

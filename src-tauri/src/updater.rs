@@ -933,8 +933,8 @@ mod tests {
     }
 
     #[test]
-    fn reports_version_0_3_0() {
+    fn reports_version_0_3_1() {
         let info = get_app_version_info(false);
-        assert_eq!(info.version, "0.3.0");
+        assert_eq!(info.version, "0.3.1");
     }
 }

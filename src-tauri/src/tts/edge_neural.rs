@@ -1,8 +1,11 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter};
 use tokio::time::timeout;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -12,14 +15,21 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::settings::AppSettings;
-use crate::tts::provider::{TtsProvider, TtsProviderStatus, TtsRequest, TtsVoiceInfo};
+use crate::tts::provider::{
+    TtsDependencyItem, TtsInstallProgressPayload, TtsProvider, TtsProviderStatus, TtsRequest,
+    TtsVoiceInfo,
+};
 
 const EDGE_TOKEN: &str = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
-const EDGE_SEC_MS_GEC_VERSION: &str = "1-130.0.2849.68";
+const EDGE_SEC_MS_GEC_VERSION: &str = "1-143.0.3650.75";
 const EDGE_ORIGIN: &str = "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold";
-const EDGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0";
+const EDGE_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.3650.75";
 
-pub struct EdgeNeuralTtsProvider;
+static CLOCK_SKEW_SECS: AtomicI64 = AtomicI64::new(0);
+
+pub struct EdgeNeuralTtsProvider {
+    pub base_dir: PathBuf,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct EdgeVoiceSpec {
@@ -137,6 +147,258 @@ fn extract_audio_payload(binary: &[u8]) -> Option<&[u8]> {
     None
 }
 
+fn adjusted_unix_secs() -> u64 {
+    let raw = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let skew = CLOCK_SKEW_SECS.load(Ordering::Relaxed);
+    raw.saturating_add(skew).max(0) as u64
+}
+
+async fn sync_server_clock_skew() {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .build()
+    else {
+        return;
+    };
+    let Ok(resp) = client
+        .head("https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=6A5AA1D4EAFF4E9FB37E23D68491D6F4")
+        .send()
+        .await
+    else {
+        return;
+    };
+    if let Some(date_hdr) = resp.headers().get("date").and_then(|v| v.to_str().ok()) {
+        if let Ok(parsed) = chrono::DateTime::parse_from_rfc2822(date_hdr) {
+            let local_now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let skew = parsed.timestamp().saturating_sub(local_now);
+            CLOCK_SKEW_SECS.store(skew, Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn find_edge_tts_cli(base_dir: &Path) -> Option<PathBuf> {
+    let venv_bin = if cfg!(windows) {
+        base_dir
+            .join("edge-venv")
+            .join("Scripts")
+            .join("edge-tts.exe")
+    } else {
+        base_dir.join("edge-venv").join("bin").join("edge-tts")
+    };
+    if venv_bin.is_file() {
+        return Some(venv_bin);
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        let exe_name = if cfg!(windows) {
+            "edge-tts.exe"
+        } else {
+            "edge-tts"
+        };
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn find_python_executable() -> Option<String> {
+    let candidates = if cfg!(windows) {
+        vec!["python", "python3", "py"]
+    } else {
+        vec!["python3", "python"]
+    };
+    let path_var = std::env::var_os("PATH")?;
+    for name in candidates {
+        let exe_name = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        };
+        for dir in std::env::split_paths(&path_var) {
+            if dir.join(&exe_name).is_file() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub async fn install_edge_tts_cli(
+    base_dir: &Path,
+    app: Option<&AppHandle>,
+) -> Result<(), AppError> {
+    let Some(python_cmd) = find_python_executable() else {
+        return Err(AppError::Tts(
+            "Otomatik edge-tts kurulumu için Python bulunamadı. Alternatif olarak Piper Çevrimdışı Türkçe sesi tek tuşla kurabilirsiniz."
+                .into(),
+        ));
+    };
+
+    if let Some(h) = app {
+        let _ = h.emit(
+            "tts-install-progress",
+            TtsInstallProgressPayload {
+                provider_id: "edge".to_string(),
+                stage: "venv".to_string(),
+                percent: 25,
+                message: "edge-tts çalışma ortamı oluşturuluyor...".to_string(),
+            },
+        );
+    }
+
+    let venv_dir = base_dir.join("edge-venv");
+    let mut mk_venv = tokio::process::Command::new(&python_cmd);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        mk_venv.creation_flags(CREATE_NO_WINDOW);
+    }
+    let venv_out = mk_venv
+        .arg("-m")
+        .arg("venv")
+        .arg(&venv_dir)
+        .output()
+        .await
+        .map_err(|e| AppError::Tts(format!("Python sanal ortamı oluşturulamadı: {e}")))?;
+    if !venv_out.status.success() {
+        return Err(AppError::Tts(format!(
+            "Python sanal ortam hatası: {}",
+            String::from_utf8_lossy(&venv_out.stderr)
+        )));
+    }
+
+    if let Some(h) = app {
+        let _ = h.emit(
+            "tts-install-progress",
+            TtsInstallProgressPayload {
+                provider_id: "edge".to_string(),
+                stage: "pip".to_string(),
+                percent: 65,
+                message: "edge-tts paketi indiriliyor ve kuruluyor...".to_string(),
+            },
+        );
+    }
+
+    let venv_pip = if cfg!(windows) {
+        venv_dir.join("Scripts").join("pip.exe")
+    } else {
+        venv_dir.join("bin").join("pip")
+    };
+    let mut install_cmd = tokio::process::Command::new(&venv_pip);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        install_cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let pip_out = install_cmd
+        .arg("install")
+        .arg("--upgrade")
+        .arg("edge-tts")
+        .output()
+        .await
+        .map_err(|e| AppError::Tts(format!("pip çalıştırılamadı: {e}")))?;
+    if !pip_out.status.success() {
+        return Err(AppError::Tts(format!(
+            "edge-tts kurulumu başarısız: {}",
+            String::from_utf8_lossy(&pip_out.stderr)
+        )));
+    }
+
+    if let Some(h) = app {
+        let _ = h.emit(
+            "tts-install-progress",
+            TtsInstallProgressPayload {
+                provider_id: "edge".to_string(),
+                stage: "done".to_string(),
+                percent: 100,
+                message: "edge-tts kurulumu tamamlandı.".to_string(),
+            },
+        );
+    }
+    Ok(())
+}
+
+pub async fn check_edge_dependency_items(base_dir: &Path) -> Vec<TtsDependencyItem> {
+    let cli_ok = find_edge_tts_cli(base_dir).is_some();
+    let network_ok = if cli_ok {
+        true
+    } else {
+        timeout(
+            Duration::from_millis(2200),
+            tokio::net::TcpStream::connect("speech.platform.bing.com:443"),
+        )
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false)
+    };
+    let python_ok = find_python_executable().is_some();
+
+    vec![TtsDependencyItem {
+        id: "edge-transport".to_string(),
+        name: "Edge Nöral Ses Bağlantısı / edge-tts Aracı".to_string(),
+        installed: cli_ok || network_ok,
+        required: true,
+        details: if cli_ok {
+            "Yerel edge-tts aracı kurulu ve hazır.".to_string()
+        } else if network_ok {
+            "Microsoft Edge Nöral ses sunucusu erişilebilir.".to_string()
+        } else if python_ok {
+            "Edge sunucusuna doğrudan erişilemedi ve edge-tts aracı kurulu değil (Python üzerinden 1 tıkla kurulabilir).".to_string()
+        } else {
+            "Edge Nöral ses sunucusuna erişilemedi (internet / güvenlik duvarı veya edge-tts + Python eksik).".to_string()
+        },
+        auto_installable: python_ok,
+    }]
+}
+
+async fn synthesize_via_edge_cli(
+    cli_path: &Path,
+    text: &str,
+    voice: EdgeVoiceSpec,
+    rate: f32,
+) -> Result<Vec<u8>, AppError> {
+    let tmp = std::env::temp_dir().join(format!("essvb-edge-{}.mp3", Uuid::new_v4()));
+    let rate_str = format_prosody_rate(rate);
+    let mut cmd = tokio::process::Command::new(cli_path);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .arg("--voice")
+        .arg(voice.id)
+        .arg("--rate")
+        .arg(&rate_str)
+        .arg("--text")
+        .arg(text)
+        .arg("--write-media")
+        .arg(&tmp)
+        .output()
+        .await
+        .map_err(|e| AppError::Tts(format!("edge-tts çalıştırılamadı: {e}")))?;
+
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::Tts(format!(
+            "edge-tts hatası: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    let bytes = std::fs::read(&tmp)?;
+    let _ = std::fs::remove_file(&tmp);
+    Ok(bytes)
+}
+
 async fn synthesize_edge_ws(
     text: &str,
     voice: EdgeVoiceSpec,
@@ -144,10 +406,8 @@ async fn synthesize_edge_ws(
 ) -> Result<Vec<u8>, AppError> {
     let connection_id = Uuid::new_v4().simple().to_string();
     let request_id = Uuid::new_v4().simple().to_string();
-    let unix_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let muid = Uuid::new_v4().simple().to_string().to_uppercase();
+    let unix_secs = adjusted_unix_secs();
     let sec_ms_gec = compute_sec_ms_gec(unix_secs);
 
     let ws_url = format!(
@@ -162,6 +422,9 @@ async fn synthesize_edge_ws(
     headers.insert("User-Agent", HeaderValue::from_static(EDGE_USER_AGENT));
     headers.insert("Pragma", HeaderValue::from_static("no-cache"));
     headers.insert("Cache-Control", HeaderValue::from_static("no-cache"));
+    if let Ok(cookie_val) = HeaderValue::from_str(&format!("muid={muid};")) {
+        headers.insert("Cookie", cookie_val);
+    }
 
     let (mut ws_stream, _) = timeout(Duration::from_secs(10), connect_async(req))
         .await
@@ -243,21 +506,46 @@ impl TtsProvider for EdgeNeuralTtsProvider {
 
     async fn status(&self, settings: &AppSettings) -> TtsProviderStatus {
         let voice = resolve_edge_voice(&settings.edge_voice);
+        let deps = check_edge_dependency_items(&self.base_dir).await;
+        let ready = deps.iter().all(|d| d.installed);
         TtsProviderStatus {
             provider_id: "edge".to_string(),
-            available: true,
+            available: ready,
             voice_name: voice.display_name.to_string(),
-            details: "Ücretsiz doğal nöral Türkçe ses akışı (Emel & Ahmet) + yerel önbellek"
-                .to_string(),
-            setup_hint_tr: "İnternet bağlantısı olmadığında otomatik çevrimdışı sese geçebilir ve bölümleri önbelleğe indirebilirsiniz.".to_string(),
-            setup_hint_en: "Supports chapter pre-download for offline listening and automatic local fallback.".to_string(),
+            details: deps
+                .first()
+                .map(|d| d.details.clone())
+                .unwrap_or_else(|| "Edge Nöral ses akışı (Emel & Ahmet)".to_string()),
+            setup_hint_tr: if ready {
+                "İnternet kesildiğinde otomatik çevrimdışı sese geçebilir ve bölümleri önbelleğe alabilirsiniz.".to_string()
+            } else {
+                "Play tuşuna basınca açılan uyarıdan Tek Tuşla edge-tts kurun veya çevrimdışı Piper/Tolga sesine geçin.".to_string()
+            },
+            setup_hint_en:
+                "Supports chapter pre-download for offline listening and automatic local fallback."
+                    .to_string(),
         }
     }
 
     async fn synthesize(&self, req: &TtsRequest) -> Result<(Vec<u8>, String, String), AppError> {
         let voice = resolve_edge_voice(&req.settings.edge_voice);
-        let audio = synthesize_edge_ws(&req.text, voice, req.rate).await?;
-        Ok((audio, voice.display_name.to_string(), req.text.clone()))
+        match synthesize_edge_ws(&req.text, voice, req.rate).await {
+            Ok(audio) => Ok((audio, voice.display_name.to_string(), req.text.clone())),
+            Err(first_err) => {
+                sync_server_clock_skew().await;
+                if let Ok(audio) = synthesize_edge_ws(&req.text, voice, req.rate).await {
+                    return Ok((audio, voice.display_name.to_string(), req.text.clone()));
+                }
+                if let Some(cli) = find_edge_tts_cli(&self.base_dir) {
+                    if let Ok(audio) =
+                        synthesize_via_edge_cli(&cli, &req.text, voice, req.rate).await
+                    {
+                        return Ok((audio, voice.display_name.to_string(), req.text.clone()));
+                    }
+                }
+                Err(first_err)
+            }
+        }
     }
 }
 
