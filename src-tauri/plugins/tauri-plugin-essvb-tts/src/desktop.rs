@@ -4,8 +4,8 @@ use serde::de::DeserializeOwned;
 use tauri::{plugin::PluginApi, AppHandle, Runtime};
 
 use crate::models::{
-    CopyContentUriRequest, CopyContentUriResponse, MobileTtsInfo, NowPlayingRequest,
-    SpeakChunkRequest, SpeakChunkResponse,
+    CopyContentUriRequest, CopyContentUriResponse, MobileTtsInfo, MobileVoiceListResponse,
+    NowPlayingRequest, SpeakChunkRequest, SpeakChunkResponse,
 };
 
 pub fn init<R: Runtime, C: DeserializeOwned>(
@@ -24,6 +24,14 @@ impl<R: Runtime> EssvbTts<R> {
             voice_name: String::new(),
             platform: std::env::consts::OS.to_string(),
         })
+    }
+
+    pub fn list_voices(&self) -> crate::Result<MobileVoiceListResponse> {
+        Ok(MobileVoiceListResponse { voices: Vec::new() })
+    }
+
+    pub fn open_tts_settings(&self) -> crate::Result<()> {
+        Ok(())
     }
 
     pub fn speak_chunk(&self, _payload: SpeakChunkRequest) -> crate::Result<SpeakChunkResponse> {

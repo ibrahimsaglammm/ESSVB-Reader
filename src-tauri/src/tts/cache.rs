@@ -41,29 +41,31 @@ impl TtsDiskCache {
         hex::encode(hasher.finalize())
     }
 
-    fn safe_entry_path(&self, key: &str) -> Result<PathBuf, AppError> {
+    fn safe_entry_path(&self, key: &str, ext: &str) -> Result<PathBuf, AppError> {
         if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(AppError::Security("Geçersiz TTS önbellek anahtarı".into()));
         }
-        Ok(self.dir.join(format!("{key}.wav")))
+        Ok(self.dir.join(format!("{key}.{ext}")))
     }
 
     pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>, AppError> {
-        let path = self.safe_entry_path(key)?;
-        if !path.is_file() {
-            return Ok(None);
+        for ext in ["bin", "wav"] {
+            let path = self.safe_entry_path(key, ext)?;
+            if path.is_file() {
+                let verified = ensure_inside(&self.dir, &path)?;
+                let bytes = fs::read(verified)?;
+                return Ok(Some(bytes));
+            }
         }
-        let verified = ensure_inside(&self.dir, &path)?;
-        let bytes = fs::read(verified)?;
-        Ok(Some(bytes))
+        Ok(None)
     }
 
-    pub fn put(&self, key: &str, wav_bytes: &[u8], max_bytes: u64) -> Result<(), AppError> {
-        if wav_bytes.is_empty() || (wav_bytes.len() as u64) > max_bytes {
+    pub fn put(&self, key: &str, audio_bytes: &[u8], max_bytes: u64) -> Result<(), AppError> {
+        if audio_bytes.is_empty() || (audio_bytes.len() as u64) > max_bytes {
             return Ok(());
         }
-        let path = self.safe_entry_path(key)?;
-        fs::write(&path, wav_bytes)?;
+        let path = self.safe_entry_path(key, "bin")?;
+        fs::write(&path, audio_bytes)?;
         self.evict_to_limit(max_bytes)?;
         Ok(())
     }
@@ -113,7 +115,8 @@ impl TtsDiskCache {
         let mut out = Vec::new();
         for entry in fs::read_dir(&self.dir)?.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("wav") {
+            let ext = path.extension().and_then(|e| e.to_str());
+            if ext != Some("bin") && ext != Some("wav") {
                 continue;
             }
             if let Ok(meta) = entry.metadata() {
@@ -134,6 +137,21 @@ struct CacheEntry {
     path: PathBuf,
     size: u64,
     modified: SystemTime,
+}
+
+pub fn detect_audio_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"RIFF") {
+        return "audio/wav";
+    }
+    if bytes.starts_with(b"OggS") {
+        return "audio/ogg";
+    }
+    if bytes.starts_with(b"ID3")
+        || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
+    {
+        return "audio/mpeg";
+    }
+    "audio/wav"
 }
 
 #[cfg(test)]

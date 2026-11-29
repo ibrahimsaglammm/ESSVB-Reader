@@ -1,6 +1,6 @@
 [package]
 name = "essvb-reader"
-version = "0.2.3"
+version = "0.3.0"
 description = "ESSVB-Reader - Guvenli, telemetrisiz, capraz platform EPUB, PDF, DOCX ve DOC okuyucu"
 authors = ["ESSVB-Reader Contributors"]
 license = "MIT"
@@ -34,6 +34,10 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "fs", "time", "process", "io-util"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+flate2 = "1.0"
+tar = "0.4"
 async-trait = "0.1"
 url = "2"
 percent-encoding = "2"

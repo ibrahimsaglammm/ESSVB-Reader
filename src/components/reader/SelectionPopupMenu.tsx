@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import {
   BookA,
+  Check,
   Compass,
   Copy,
   FileSearch,
@@ -10,10 +11,13 @@ import {
   PencilLine,
   Settings,
   Sparkles,
+  SquarePen,
   Volume2,
+  Wrench,
   X,
 } from "lucide-react";
 import { translate } from "../../i18n";
+import { isMobileDevice } from "../../services/tauriBridge";
 import type {
   AppLanguage,
   AppSettings,
@@ -55,7 +59,7 @@ interface SelectionPopupMenuProps {
   onClose: () => void;
 }
 
-type ActiveSubPanel = "none" | "note" | "translate" | "dictionary" | "ask";
+type ActiveSubPanel = "none" | "note" | "translate" | "dictionary" | "ask" | "tools";
 
 interface ActionItem {
   id: string;
@@ -98,58 +102,57 @@ export function SelectionPopupMenu({
   onOpenSettings,
   onClose,
 }: SelectionPopupMenuProps) {
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [subPanel, setSubPanel] = useState<ActiveSubPanel>("none");
   const [noteDraft, setNoteDraft] = useState("");
   const [targetLang, setTargetLang] = useState(lang === "tr" ? "tr" : "en");
   const [askQuestion, setAskQuestion] = useState("");
   const [assistLoading, setAssistLoading] = useState(false);
-  const [assistError, setAssistError] = useState<string | null>(null);
   const [assistResult, setAssistResult] = useState<TextAssistResponse | null>(null);
+  const [assistError, setAssistError] = useState<string | null>(null);
   const [pendingCloudMode, setPendingCloudMode] = useState<{
     mode: TextAssistMode;
     prompt?: string;
   } | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  const usesGeminiDefault = !settings.ollamaModel.trim() && settings.geminiTtsEnabled;
+  const isTouchLayout = isMobileDevice() || rect.containerWidth <= 760;
 
-  const runAssist = async (
-    mode: TextAssistMode,
-    prompt?: string,
-    cloudConfirmed = false,
-  ): Promise<void> => {
-    setAssistError(null);
-    if (usesGeminiDefault && !cloudConfirmed) {
-      setPendingCloudMode({ mode, prompt });
-      return;
-    }
-    setPendingCloudMode(null);
+  const runAssist = async (mode: TextAssistMode, userPrompt?: string, cloudConfirmed = false) => {
     setAssistLoading(true);
+    setAssistError(null);
+    setPendingCloudMode(null);
     try {
       const resp = await onAssistText({
         mode,
-        text: selectedText,
-        targetLang: mode === "translate" ? targetLang : undefined,
-        userPrompt: prompt,
+        text: selectedText.slice(0, 4000),
+        targetLang,
+        userPrompt,
         cloudConfirmed,
       });
       setAssistResult(resp);
     } catch (err) {
-      setAssistError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("NETWORK_DISABLED") || msg.includes("onay") || msg.includes("confirm")) {
+        if (settings.geminiTtsEnabled) {
+          setPendingCloudMode({ mode, prompt: userPrompt });
+        } else {
+          setAssistError(msg);
+        }
+      } else {
+        setAssistError(msg);
+      }
     } finally {
       setAssistLoading(false);
     }
   };
 
-  const openAssistSubPanel = (next: "translate" | "dictionary" | "ask") => {
-    setSubPanel(next);
+  const openAssistSubPanel = (mode: "translate" | "dictionary" | "ask") => {
+    setSubPanel(mode);
     setAssistResult(null);
     setAssistError(null);
     setPendingCloudMode(null);
-    if (next === "translate" || next === "dictionary") {
-      if (settings.ollamaModel.trim() || settings.geminiTtsEnabled) {
-        void runAssist(next);
-      }
+    if (mode === "translate" || mode === "dictionary") {
+      void runAssist(mode);
     }
   };
 
@@ -157,7 +160,7 @@ export function SelectionPopupMenu({
     {
       id: "note",
       labelKey: "popupNote",
-      colorHex: "#22c55e",
+      colorHex: "#ef4444",
       icon: PencilLine,
       active: subPanel === "note",
       onClick: () => setSubPanel((cur) => (cur === "note" ? "none" : "note")),
@@ -165,14 +168,14 @@ export function SelectionPopupMenu({
     {
       id: "highlight",
       labelKey: "popupHighlight",
-      colorHex: "#6366f1",
+      colorHex: "#a855f7",
       icon: Highlighter,
       onClick: () => void onHighlight(selectedColor, selectedStyle),
     },
     {
       id: "translate",
       labelKey: "popupTranslate",
-      colorHex: "#ef4444",
+      colorHex: "#06b6d4",
       icon: Languages,
       active: subPanel === "translate",
       onClick: () => openAssistSubPanel("translate"),
@@ -180,7 +183,7 @@ export function SelectionPopupMenu({
     {
       id: "copy",
       labelKey: "popupCopy",
-      colorHex: "#f59e0b",
+      colorHex: "#facc15",
       icon: Copy,
       onClick: () => void onCopy(selectedText),
     },
@@ -212,7 +215,7 @@ export function SelectionPopupMenu({
     {
       id: "read-aloud",
       labelKey: "popupReadAloud",
-      colorHex: "#a855f7",
+      colorHex: "#22c55e",
       icon: Volume2,
       onClick: () => void onSpeakSelected(selectedText),
     },
@@ -240,21 +243,25 @@ export function SelectionPopupMenu({
     },
   ];
 
-  const halfMenuWidth = 148;
+  const halfMenuWidth = isTouchLayout
+    ? Math.min(182, Math.floor(rect.containerWidth / 2) - 8)
+    : 156;
   const clampedLeft = Math.max(
-    halfMenuWidth + 12,
-    Math.min(rect.containerWidth - halfMenuWidth - 12, rect.left),
+    halfMenuWidth + 8,
+    Math.min(rect.containerWidth - halfMenuWidth - 8, rect.left),
   );
-  const placeBelow = rect.bottom + 185 < rect.containerHeight || rect.top < 160;
+  const placeBelow = isTouchLayout
+    ? rect.top < 145
+    : rect.bottom + 185 < rect.containerHeight || rect.top < 160;
   const anchorStyle: CSSProperties = placeBelow
     ? {
         left: `${clampedLeft}px`,
-        top: `${Math.max(12, rect.bottom + 10)}px`,
+        top: `${Math.max(12, Math.min(rect.containerHeight - 170, rect.bottom + 12))}px`,
         transform: "translateX(-50%)",
       }
     : {
         left: `${clampedLeft}px`,
-        top: `${Math.max(12, rect.top - 12)}px`,
+        top: `${Math.max(115, rect.top - 12)}px`,
         transform: "translate(-50%, -100%)",
       };
 
@@ -265,13 +272,63 @@ export function SelectionPopupMenu({
     wavy: translate(lang, "styleWavy"),
   };
 
+  const renderMobileStyleGlyph = (st: HighlightStyle) => {
+    if (st === "solid") {
+      return (
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: "24px",
+            height: "24px",
+            borderRadius: "6px",
+            backgroundColor: HIGHLIGHT_THEME[selectedColor].swatchHex,
+            color: "#111827",
+            fontWeight: 800,
+            fontSize: "13px",
+          }}
+        >
+          A
+        </span>
+      );
+    }
+    if (st === "underline") {
+      return (
+        <span
+          style={{
+            fontSize: "14px",
+            fontWeight: 700,
+            borderBottom: `2.5px solid ${HIGHLIGHT_THEME.green.swatchHex}`,
+            paddingBottom: "1px",
+          }}
+        >
+          A
+        </span>
+      );
+    }
+    return (
+      <span
+        style={{
+          fontSize: "14px",
+          fontWeight: 700,
+          textDecorationLine: "underline",
+          textDecorationStyle: "wavy",
+          textDecorationColor: HIGHLIGHT_THEME.turquoise.swatchHex,
+        }}
+      >
+        A
+      </span>
+    );
+  };
+
   const renderStyleGlyph = (st: HighlightStyle) => {
     const common: CSSProperties = { fontSize: "12px", fontWeight: 600, lineHeight: 1 };
     if (st === "underline") {
-      return <span style={{ ...common, borderBottom: "2px solid #ef4444" }}>Aa</span>;
+      return <span style={{ ...common, borderBottom: "2px solid #22c55e" }}>Aa</span>;
     }
     if (st === "strikethrough") {
-      return <span style={{ ...common, textDecoration: "line-through 2px #ef4444" }}>Aa</span>;
+      return <span style={{ ...common, textDecoration: "line-through 2px #ff3b30" }}>Aa</span>;
     }
     if (st === "wavy") {
       return (
@@ -280,7 +337,7 @@ export function SelectionPopupMenu({
             ...common,
             textDecorationLine: "underline",
             textDecorationStyle: "wavy",
-            textDecorationColor: "#ef4444",
+            textDecorationColor: "#06b6d4",
           }}
         >
           Aa
@@ -319,60 +376,247 @@ export function SelectionPopupMenu({
     );
   };
 
+  const mobileStyles: HighlightStyle[] = ["solid", "underline", "wavy"];
+
   return (
     <div
-      className="selection-popup-anchor"
+      className={`selection-popup-anchor ${isTouchLayout ? "mobile-touch" : ""}`}
       style={anchorStyle}
       role="dialog"
       aria-label={translate(lang, "selectionHighlight")}
       data-testid="selection-popup-menu"
       onMouseDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
     >
-      {/* Top Floating 11-Button Action Card */}
-      <div className="selection-popup-card">
-        <div className="selection-popup-row">{row1.map(renderButton)}</div>
-        <div className="selection-popup-row">{row2.map(renderButton)}</div>
-      </div>
+      {isTouchLayout ? (
+        <>
+          {/* Tier 1: Dual Pill Row (Style Pill + Vivid 5-Color Swatch Pill) */}
+          <div className="mobile-sel-tier1">
+            <div className="mobile-sel-pill">
+              {mobileStyles.map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  className={`mobile-style-pill-btn ${selectedStyle === st ? "active" : ""}`}
+                  aria-label={styleLabels[st]}
+                  data-testid={`popup-style-${st}`}
+                  onClick={() => onSelectStyle(st)}
+                >
+                  {renderMobileStyleGlyph(st)}
+                </button>
+              ))}
+            </div>
 
-      {/* Bottom Highlight Style & Color Bar */}
-      <div className="selection-style-bar">
-        <div className="selection-style-group">
-          {HIGHLIGHT_STYLES.map((st) => (
+            <div className="mobile-sel-pill">
+              {POPUP_SWATCH_COLORS.map((color) => {
+                const isActive = selectedColor === color;
+                const token = HIGHLIGHT_THEME[color];
+                return (
+                  <button
+                    key={color}
+                    type="button"
+                    className={`mobile-vivid-swatch ${isActive ? "active" : ""}`}
+                    style={{ backgroundColor: token.swatchHex }}
+                    aria-label={`${translate(lang, "selectionHighlight")}: ${color}`}
+                    data-testid={`popup-color-${color}`}
+                    onClick={() => {
+                      onSelectColor(color);
+                      void onHighlight(color, selectedStyle);
+                    }}
+                  >
+                    {isActive && (
+                      <Check
+                        size={14}
+                        color={color === "yellow" ? "#111827" : "#ffffff"}
+                        strokeWidth={3}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Tier 2: 8 Active Touch Action Buttons Bar */}
+          <div className="mobile-sel-tier2">
             <button
-              key={st}
               type="button"
-              className={`style-pill-btn ${selectedStyle === st ? "active" : ""}`}
-              aria-label={styleLabels[st]}
-              title={styleLabels[st]}
-              data-testid={`popup-style-${st}`}
-              onClick={() => onSelectStyle(st)}
+              className="mobile-sel-action-btn"
+              aria-label={translate(lang, "popupCopy")}
+              data-testid="popup-btn-copy"
+              onClick={() => void onCopy(selectedText)}
             >
-              {renderStyleGlyph(st)}
+              <Copy size={20} />
             </button>
-          ))}
-        </div>
-
-        <div className="selection-color-group">
-          {POPUP_SWATCH_COLORS.map((color) => (
             <button
-              key={color}
               type="button"
-              className={`swatch-dot ${selectedColor === color ? "active" : ""}`}
-              style={{ backgroundColor: HIGHLIGHT_THEME[color].swatchHex }}
-              aria-label={`${translate(lang, "selectionHighlight")}: ${color}`}
-              title={`${translate(lang, "selectionHighlight")}: ${color}`}
-              data-testid={`popup-color-${color}`}
-              onClick={() => {
-                onSelectColor(color);
-                void onHighlight(color, selectedStyle);
-              }}
-            />
-          ))}
+              className="mobile-sel-action-btn"
+              aria-label={translate(lang, "popupHighlight")}
+              data-testid="popup-btn-highlight"
+              onClick={() => void onHighlight(selectedColor, selectedStyle)}
+            >
+              <Highlighter size={20} color={HIGHLIGHT_THEME[selectedColor].swatchHex} />
+            </button>
+            <button
+              type="button"
+              className={`mobile-sel-action-btn ${subPanel === "note" ? "active" : ""}`}
+              aria-label={translate(lang, "popupNote")}
+              data-testid="popup-btn-note"
+              onClick={() => setSubPanel((cur) => (cur === "note" ? "none" : "note"))}
+            >
+              <SquarePen size={20} />
+            </button>
+            <button
+              type="button"
+              className="mobile-sel-action-btn"
+              aria-label={translate(lang, "popupSearchBook")}
+              data-testid="popup-btn-search-book"
+              onClick={() => void onSearchInBook(selectedText)}
+            >
+              <FileSearch size={20} />
+            </button>
+            <button
+              type="button"
+              className={`mobile-sel-action-btn ${subPanel === "dictionary" ? "active" : ""}`}
+              aria-label={translate(lang, "popupDictionary")}
+              data-testid="popup-btn-dictionary"
+              onClick={() => openAssistSubPanel("dictionary")}
+            >
+              <BookA size={20} />
+            </button>
+            <button
+              type="button"
+              className={`mobile-sel-action-btn ${subPanel === "translate" ? "active" : ""}`}
+              aria-label={translate(lang, "popupTranslate")}
+              data-testid="popup-btn-translate"
+              onClick={() => openAssistSubPanel("translate")}
+            >
+              <Languages size={20} />
+            </button>
+            <button
+              type="button"
+              className="mobile-sel-action-btn"
+              aria-label={translate(lang, "popupReadFromHere")}
+              data-testid="popup-btn-read-from-here"
+              onClick={() => void onReadFromHere()}
+            >
+              <Headphones size={20} />
+            </button>
+            <button
+              type="button"
+              className={`mobile-sel-action-btn ${subPanel === "tools" || subPanel === "ask" ? "active" : ""}`}
+              aria-label="Araçlar"
+              data-testid="popup-btn-tools"
+              onClick={() => setSubPanel((cur) => (cur === "tools" ? "none" : "tools"))}
+            >
+              <Wrench size={20} />
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          {/* Desktop 11-Button Action Card */}
+          <div className="selection-popup-card">
+            <div className="selection-popup-row">{row1.map(renderButton)}</div>
+            <div className="selection-popup-row">{row2.map(renderButton)}</div>
+          </div>
+
+          {/* Desktop Vivid Highlight Style & Color Bar */}
+          <div className="selection-style-bar">
+            <div className="selection-style-group">
+              {HIGHLIGHT_STYLES.map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  className={`style-pill-btn ${selectedStyle === st ? "active" : ""}`}
+                  aria-label={styleLabels[st]}
+                  title={styleLabels[st]}
+                  data-testid={`popup-style-${st}`}
+                  onClick={() => onSelectStyle(st)}
+                >
+                  {renderStyleGlyph(st)}
+                </button>
+              ))}
+            </div>
+
+            <div className="selection-color-group">
+              {POPUP_SWATCH_COLORS.map((color) => {
+                const isActive = selectedColor === color;
+                return (
+                  <button
+                    key={color}
+                    type="button"
+                    className={`swatch-dot ${isActive ? "active" : ""}`}
+                    style={{
+                      backgroundColor: HIGHLIGHT_THEME[color].swatchHex,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                    aria-label={`${translate(lang, "selectionHighlight")}: ${color}`}
+                    title={`${translate(lang, "selectionHighlight")}: ${color}`}
+                    data-testid={`popup-color-${color}`}
+                    onClick={() => {
+                      onSelectColor(color);
+                      void onHighlight(color, selectedStyle);
+                    }}
+                  >
+                    {isActive && (
+                      <Check
+                        size={11}
+                        color={color === "yellow" ? "#111827" : "#ffffff"}
+                        strokeWidth={3}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Expandable Tools Row (Mobile/iPad Wrench -> AI, Speak Selection, Web Search, Settings) */}
+      {subPanel === "tools" && (
+        <div className="selection-subpanel" data-testid="popup-subpanel-tools">
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+            <button
+              type="button"
+              className="primary"
+              data-testid="popup-btn-ask-ai"
+              onClick={() => openAssistSubPanel("ask")}
+            >
+              <Sparkles size={13} />
+              {translate(lang, "popupAskAi")}
+            </button>
+            <button
+              type="button"
+              data-testid="popup-btn-read-aloud"
+              onClick={() => void onSpeakSelected(selectedText)}
+            >
+              <Volume2 size={13} />
+              {translate(lang, "popupReadAloud")}
+            </button>
+            <button
+              type="button"
+              data-testid="popup-btn-search-web"
+              onClick={() => void onSearchWeb(selectedText)}
+            >
+              <Compass size={13} />
+              {translate(lang, "popupSearchWeb")}
+            </button>
+            <button type="button" data-testid="popup-btn-settings" onClick={() => onOpenSettings()}>
+              <Settings size={13} />
+              {translate(lang, "popupSettings")}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Contextual Expandable Subpanel (Note / Translate / Dictionary / Ask AI) */}
-      {subPanel !== "none" && (
+      {subPanel !== "none" && subPanel !== "tools" && (
         <div className="selection-subpanel" data-testid={`popup-subpanel-${subPanel}`}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <strong style={{ fontSize: "12px" }}>

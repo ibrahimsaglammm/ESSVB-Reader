@@ -10,44 +10,64 @@ export interface HighlightThemeToken {
 }
 
 export const HIGHLIGHT_THEME: Record<HighlightColor, HighlightThemeToken> = {
-  pink: {
-    swatchHex: "#f4c2c2",
-    iframeBg: "rgba(244, 194, 194, 0.50)",
-    borderHex: "#db6f7b",
-    noteCardBg: "rgba(244, 194, 194, 0.24)",
-    decorationColor: "#db6f7b",
+  red: {
+    swatchHex: "#ff3b30",
+    iframeBg: "rgba(255, 59, 48, 0.40)",
+    borderHex: "#dc2626",
+    noteCardBg: "rgba(255, 59, 48, 0.18)",
+    decorationColor: "#ef4444",
   },
   yellow: {
-    swatchHex: "#fde68a",
-    iframeBg: "rgba(253, 224, 71, 0.48)",
-    borderHex: "#ca8a04",
-    noteCardBg: "rgba(253, 224, 71, 0.22)",
-    decorationColor: "#ca8a04",
+    swatchHex: "#facc15",
+    iframeBg: "rgba(250, 204, 21, 0.46)",
+    borderHex: "#eab308",
+    noteCardBg: "rgba(250, 204, 21, 0.22)",
+    decorationColor: "#eab308",
   },
   green: {
-    swatchHex: "#bbf7d0",
-    iframeBg: "rgba(134, 239, 172, 0.48)",
+    swatchHex: "#22c55e",
+    iframeBg: "rgba(34, 197, 94, 0.40)",
     borderHex: "#16a34a",
-    noteCardBg: "rgba(134, 239, 172, 0.22)",
-    decorationColor: "#16a34a",
-  },
-  blue: {
-    swatchHex: "#bfdbfe",
-    iframeBg: "rgba(147, 197, 253, 0.48)",
-    borderHex: "#2563eb",
-    noteCardBg: "rgba(147, 197, 253, 0.22)",
-    decorationColor: "#2563eb",
+    noteCardBg: "rgba(34, 197, 94, 0.18)",
+    decorationColor: "#22c55e",
   },
   purple: {
-    swatchHex: "#ddd6fe",
-    iframeBg: "rgba(216, 180, 254, 0.48)",
-    borderHex: "#7c3aed",
-    noteCardBg: "rgba(216, 180, 254, 0.22)",
-    decorationColor: "#7c3aed",
+    swatchHex: "#a855f7",
+    iframeBg: "rgba(168, 85, 247, 0.40)",
+    borderHex: "#9333ea",
+    noteCardBg: "rgba(168, 85, 247, 0.18)",
+    decorationColor: "#a855f7",
+  },
+  turquoise: {
+    swatchHex: "#06b6d4",
+    iframeBg: "rgba(6, 182, 212, 0.42)",
+    borderHex: "#0891b2",
+    noteCardBg: "rgba(6, 182, 212, 0.18)",
+    decorationColor: "#06b6d4",
+  },
+  pink: {
+    swatchHex: "#f472b6",
+    iframeBg: "rgba(244, 114, 182, 0.42)",
+    borderHex: "#db2777",
+    noteCardBg: "rgba(244, 114, 182, 0.20)",
+    decorationColor: "#ec4899",
+  },
+  blue: {
+    swatchHex: "#38bdf8",
+    iframeBg: "rgba(56, 189, 248, 0.42)",
+    borderHex: "#0284c7",
+    noteCardBg: "rgba(56, 189, 248, 0.20)",
+    decorationColor: "#0ea5e9",
   },
 };
 
-export const POPUP_SWATCH_COLORS: HighlightColor[] = ["pink", "yellow", "green", "blue"];
+export const POPUP_SWATCH_COLORS: HighlightColor[] = [
+  "red",
+  "yellow",
+  "green",
+  "purple",
+  "turquoise",
+];
 
 export const HIGHLIGHT_STYLES: HighlightStyle[] = ["solid", "underline", "strikethrough", "wavy"];
 

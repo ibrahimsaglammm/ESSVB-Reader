@@ -21,9 +21,11 @@ import type {
   BookmarkDto,
   BookSearchMatch,
   ChapterContent,
+  ChapterPrefetchResult,
   CreateAnnotationInput,
   CreateBookmarkInput,
   ImportSummary,
+  OfflineVoicePackInfo,
   RestoreBackupResult,
   ShelfDto,
   TextAssistRequest,
@@ -33,6 +35,7 @@ import type {
   TtsCacheStats,
   TtsProviderStatus,
   TtsSynthesisResponse,
+  TtsVoiceInfo,
   UpdateApplyResult,
   UpdateCheckResult,
 } from "../types/models";
@@ -56,9 +59,18 @@ export interface MobileTtsInfoDto {
   platform: string;
 }
 
+export interface MobileTtsVoiceDto {
+  id: string;
+  name: string;
+  lang: string;
+  offline: boolean;
+  quality: string;
+}
+
 export interface MobileTtsSpeakResult {
-  status: "done" | "stopped";
+  status: "done" | "stopped" | "paused";
   voiceName: string;
+  charOffset?: number;
 }
 
 export interface ApiBridge {
@@ -131,13 +143,30 @@ export interface ApiBridge {
   getTtsStatuses(): Promise<TtsProviderStatus[]>;
   splitTtsChunks(text: string, maxChars?: number): Promise<TextChunk[]>;
   synthesizeTtsChunk(text: string, rate?: number): Promise<TtsSynthesisResponse>;
+  synthesizeLocalOffline(text: string, rate?: number): Promise<TtsSynthesisResponse>;
+  listTtsVoices(): Promise<TtsVoiceInfo[]>;
+  listOfflineVoicePacks(): Promise<OfflineVoicePackInfo[]>;
+  downloadOfflineVoicePack(voiceId: string, userConfirmed: boolean): Promise<OfflineVoicePackInfo>;
+  deleteOfflineVoicePack(voiceId: string): Promise<void>;
+  prefetchTtsChapter(
+    bookId: string,
+    spineIndex: number,
+    rate?: number,
+  ): Promise<ChapterPrefetchResult>;
   listOllamaModels(baseUrl?: string): Promise<string[]>;
   getTtsCacheStats(): Promise<TtsCacheStats>;
   clearTtsCache(): Promise<number>;
   assistSelectedText(request: TextAssistRequest): Promise<TextAssistResponse>;
   openExternalUrl(url: string): Promise<void>;
   mobileTtsInfo(): Promise<MobileTtsInfoDto>;
-  mobileTtsSpeakChunk(text: string, rate: number, lang: string): Promise<MobileTtsSpeakResult>;
+  mobileTtsListVoices(): Promise<MobileTtsVoiceDto[]>;
+  mobileTtsOpenSettings(): Promise<void>;
+  mobileTtsSpeakChunk(
+    text: string,
+    rate: number,
+    lang: string,
+    voiceId?: string,
+  ): Promise<MobileTtsSpeakResult>;
   mobileTtsPause(): Promise<void>;
   mobileTtsResume(): Promise<void>;
   mobileTtsStop(): Promise<void>;
@@ -245,13 +274,25 @@ export const tauriApi: ApiBridge = {
   splitTtsChunks: (text, maxChars) =>
     invoke("split_tts_chunks", { text, maxChars: maxChars ?? null }),
   synthesizeTtsChunk: (text, rate) => invoke("synthesize_tts_chunk", { text, rate: rate ?? null }),
+  synthesizeLocalOffline: (text, rate) =>
+    invoke("synthesize_local_offline_cmd", { text, rate: rate ?? null }),
+  listTtsVoices: () => invoke("list_tts_voices_cmd"),
+  listOfflineVoicePacks: () => invoke("list_offline_voice_packs_cmd"),
+  downloadOfflineVoicePack: (voiceId, userConfirmed) =>
+    invoke("download_offline_voice_pack_cmd", { voiceId, userConfirmed }),
+  deleteOfflineVoicePack: (voiceId) => invoke("delete_offline_voice_pack_cmd", { voiceId }),
+  prefetchTtsChapter: (bookId, spineIndex, rate) =>
+    invoke("prefetch_tts_chapter_cmd", { bookId, spineIndex, rate: rate ?? null }),
   listOllamaModels: (baseUrl) => invoke("list_ollama_models_cmd", { baseUrl: baseUrl ?? null }),
   getTtsCacheStats: () => invoke("get_tts_cache_stats"),
   clearTtsCache: () => invoke("clear_tts_cache"),
   assistSelectedText: (request) => invoke("assist_selected_text_cmd", { request }),
   openExternalUrl: (url) => invoke("open_external_url_cmd", { url }),
   mobileTtsInfo: () => invoke("mobile_tts_info"),
-  mobileTtsSpeakChunk: (text, rate, lang) => invoke("mobile_tts_speak_chunk", { text, rate, lang }),
+  mobileTtsListVoices: () => invoke("mobile_tts_list_voices"),
+  mobileTtsOpenSettings: () => invoke("mobile_tts_open_settings"),
+  mobileTtsSpeakChunk: (text, rate, lang, voiceId) =>
+    invoke("mobile_tts_speak_chunk", { text, rate, lang, voiceId: voiceId ?? "" }),
   mobileTtsPause: () => invoke("mobile_tts_pause"),
   mobileTtsResume: () => invoke("mobile_tts_resume"),
   mobileTtsStop: () => invoke("mobile_tts_stop"),
@@ -310,8 +351,13 @@ export function createBrowserPreviewBridge(): ApiBridge {
     showCoverThumbnails: false,
     ttsProvider: "local",
     ttsRate: 1.0,
-    ttsCacheMaxMb: 50,
+    ttsCacheMaxMb: 150,
     linuxPiperModelPath: "",
+    edgeVoice: "tr-TR-EmelNeural",
+    localVoiceId: "",
+    piperVoiceId: "tr_TR-fahrettin-medium",
+    ttsHybridFallback: true,
+    teleprompterFontScale: 1.0,
     ollamaUrl: "http://127.0.0.1:11434",
     ollamaModel: "",
     geminiTtsEnabled: false,
@@ -516,7 +562,7 @@ export function createBrowserPreviewBridge(): ApiBridge {
 
   return {
     getVersionInfo: async () => ({
-      version: "0.2.3",
+      version: "0.3.0",
       stageTr: "Hazırlık Aşaması (Ön Sürüm)",
       stageEn: "Development Preview (Pre-release)",
       isPortable: false,
@@ -527,8 +573,8 @@ export function createBrowserPreviewBridge(): ApiBridge {
         throw new Error("NETWORK_DISABLED: Açık kullanıcı onayı gerekli");
       }
       return {
-        currentVersion: "0.2.3",
-        latestVersion: "0.2.3",
+        currentVersion: "0.3.0",
+        latestVersion: "0.3.0",
         updateAvailable: false,
         releaseNotes: "",
         releasePageUrl: "https://github.com/ibrahimsaglammm/ESSVB-Reader/releases",
@@ -900,6 +946,22 @@ export function createBrowserPreviewBridge(): ApiBridge {
         setupHintEn: "",
       },
       {
+        providerId: "edge",
+        available: true,
+        voiceName: "Emel (Doğal Türkçe Kadın)",
+        details: "Ücretsiz nöral Türkçe ses akışı",
+        setupHintTr: "",
+        setupHintEn: "",
+      },
+      {
+        providerId: "piper",
+        available: false,
+        voiceName: "Fahrettin (Piper ONNX)",
+        details: "İsteğe bağlı indirilebilir",
+        setupHintTr: "",
+        setupHintEn: "",
+      },
+      {
         providerId: "ollama",
         available: false,
         voiceName: "",
@@ -940,10 +1002,78 @@ export function createBrowserPreviewBridge(): ApiBridge {
         audioBase64: silentWavB64,
         mimeType: "audio/wav",
         providerId: settings.ttsProvider,
-        voiceName: "Microsoft Tolga (Preview)",
+        voiceName:
+          settings.ttsProvider === "edge" ? settings.edgeVoice : "Microsoft Tolga (Preview)",
         fromCache: false,
         preparedText: text,
       };
+    },
+    synthesizeLocalOffline: async (text) => ({
+      audioBase64: "UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAABErAAABAAgAZGF0YQAAAAA=",
+      mimeType: "audio/wav",
+      providerId: "local",
+      voiceName: "Yerel Önizleme Sesi",
+      fromCache: false,
+      preparedText: text,
+    }),
+    listTtsVoices: async () => [
+      {
+        id: "tr-TR-EmelNeural",
+        name: "Emel (Doğal Türkçe Kadın)",
+        lang: "tr-TR",
+        provider: "edge",
+        offline: false,
+        quality: "Nöral",
+      },
+      {
+        id: "tr-TR-AhmetNeural",
+        name: "Ahmet (Doğal Türkçe Erkek)",
+        lang: "tr-TR",
+        provider: "edge",
+        offline: false,
+        quality: "Nöral",
+      },
+      {
+        id: "tr_TR-fahrettin-medium",
+        name: "Fahrettin (Türkçe Çevrimdışı Nöral)",
+        lang: "tr-TR",
+        provider: "piper",
+        offline: true,
+        quality: "Piper ONNX",
+        downloaded: false,
+      },
+    ],
+    listOfflineVoicePacks: async () => [
+      {
+        id: "tr_TR-fahrettin-medium",
+        name: "Fahrettin (Türkçe Çevrimdışı Nöral)",
+        lang: "tr-TR",
+        sizeMb: 63,
+        installed: false,
+        modelPath: "",
+      },
+      {
+        id: "tr_TR-dfki-medium",
+        name: "DFKI (Türkçe Çevrimdışı Nöral)",
+        lang: "tr-TR",
+        sizeMb: 63,
+        installed: false,
+        modelPath: "",
+      },
+    ],
+    downloadOfflineVoicePack: async (voiceId) => ({
+      id: voiceId,
+      name: voiceId,
+      lang: "tr-TR",
+      sizeMb: 63,
+      installed: true,
+      modelPath: "",
+    }),
+    deleteOfflineVoicePack: async () => {},
+    prefetchTtsChapter: async (bookId, spineIndex) => {
+      void bookId;
+      void spineIndex;
+      return { cachedChunks: 1, totalChunks: 1, voiceName: "Emel (Önizleme)" };
     },
     listOllamaModels: async () => [],
     getTtsCacheStats: async () => ({
@@ -986,6 +1116,8 @@ export function createBrowserPreviewBridge(): ApiBridge {
         platform: "pwa",
       };
     },
+    mobileTtsListVoices: async () => [],
+    mobileTtsOpenSettings: async () => {},
     mobileTtsSpeakChunk: async (text, rate, lang) => {
       const info = getSpeechVoiceLabel();
       if (!info.available || typeof SpeechSynthesisUtterance === "undefined") {

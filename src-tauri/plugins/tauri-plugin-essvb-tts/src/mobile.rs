@@ -5,8 +5,8 @@ use tauri::{
 };
 
 use crate::models::{
-    CopyContentUriRequest, CopyContentUriResponse, MobileTtsInfo, NowPlayingRequest,
-    SpeakChunkRequest, SpeakChunkResponse,
+    CopyContentUriRequest, CopyContentUriResponse, MobileTtsInfo, MobileVoiceListResponse,
+    NowPlayingRequest, SpeakChunkRequest, SpeakChunkResponse,
 };
 
 #[cfg(target_os = "ios")]
@@ -28,6 +28,18 @@ pub struct EssvbTts<R: Runtime>(PluginHandle<R>);
 impl<R: Runtime> EssvbTts<R> {
     pub fn get_info(&self) -> crate::Result<MobileTtsInfo> {
         self.0.run_mobile_plugin("get_info", ()).map_err(Into::into)
+    }
+
+    pub fn list_voices(&self) -> crate::Result<MobileVoiceListResponse> {
+        self.0
+            .run_mobile_plugin("list_voices", ())
+            .map_err(Into::into)
+    }
+
+    pub fn open_tts_settings(&self) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin("open_tts_settings", ())
+            .map_err(Into::into)
     }
 
     pub fn speak_chunk(&self, payload: SpeakChunkRequest) -> crate::Result<SpeakChunkResponse> {

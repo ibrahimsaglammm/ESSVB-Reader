@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  AudioLines,
   BookMarked,
   BookOpen,
   Bookmark,
@@ -21,8 +22,10 @@ import {
   SkipBack,
   SkipForward,
   Trash2,
+  X,
 } from "lucide-react";
 import { translate } from "../../i18n";
+import { isMobileDevice } from "../../services/tauriBridge";
 import { useAppStore } from "../../store/useAppStore";
 import type {
   AnnotationDto,
@@ -39,8 +42,10 @@ import {
 } from "../../utils/highlights";
 import { computeGlobalPageStats } from "../../utils/pagination";
 import { FloatingReaderPanel } from "./FloatingReaderPanel";
+import { MobileReaderChrome } from "./MobileReaderChrome";
 import { PdfReaderView } from "./PdfReaderView";
 import { SelectionPopupMenu, type SelectionPopupRect } from "./SelectionPopupMenu";
+import { TtsTeleprompterModal } from "./TtsTeleprompterModal";
 
 interface SelectionInfo {
   spineIndex: number;
@@ -242,13 +247,20 @@ function FlowReaderView() {
   const stopTts = useAppStore((s) => s.stopTts);
   const prevTtsChunk = useAppStore((s) => s.prevTtsChunk);
   const nextTtsChunk = useAppStore((s) => s.nextTtsChunk);
+  const teleprompterOpen = useAppStore((s) => s.teleprompterOpen);
+  const setTeleprompterOpen = useAppStore((s) => s.setTeleprompterOpen);
 
   const lang = settings.language;
+  const isMobileShell = isMobileDevice();
   const isPaginated = settings.readerLayoutMode !== "scroll";
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const frameWrapRef = useRef<HTMLDivElement | null>(null);
   const scrollTimerRef = useRef<number | null>(null);
   const restoredForBookRef = useRef<string | null>(null);
+  const navHistoryRef = useRef<{
+    back: Array<{ spineIndex: number; pageIndex: number; charOffset: number }>;
+    forward: Array<{ spineIndex: number; pageIndex: number; charOffset: number }>;
+  }>({ back: [], forward: [] });
   const lastMeasuredRef = useRef<{
     spineIndex: number;
     ratio: number;
@@ -258,15 +270,16 @@ function FlowReaderView() {
 
   const [panel, setPanel] = useState<SidePanel>("none");
   const [chromeVisible, setChromeVisible] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth > 760 : true,
+    typeof window !== "undefined" ? window.innerWidth > 760 && !isMobileDevice() : true,
   );
   const [floatingOpen, setFloatingOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [pageJumpOpen, setPageJumpOpen] = useState(false);
   const [pageJumpInput, setPageJumpInput] = useState("");
   const [pageState, setPageState] = useState({ pageIndex: 0, totalPages: 1, charOffset: 0 });
+  const [historyCounts, setHistoryCounts] = useState({ back: 0, forward: 0 });
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
-  const [selectedColor, setSelectedColor] = useState<HighlightColor>("yellow");
+  const [selectedColor, setSelectedColor] = useState<HighlightColor>("red");
   const [selectedStyle, setSelectedStyle] = useState<HighlightStyle>("solid");
 
   const applyAnnotationsToIframe = useCallback(
@@ -440,6 +453,63 @@ function FlowReaderView() {
       void loadChapterIndex(currentChapter.spineIndex - 1, "end");
     }
   }, [currentChapter, goToPageInChapter, isPaginated, loadChapterIndex, syncMetricsAndPersist]);
+
+  const goPrevChapter = useCallback(() => {
+    if (!currentChapter || currentChapter.spineIndex <= 0) return;
+    navHistoryRef.current.back.push({
+      spineIndex: currentChapter.spineIndex,
+      pageIndex: pageState.pageIndex,
+      charOffset: pageState.charOffset,
+    });
+    navHistoryRef.current.forward = [];
+    setHistoryCounts({ back: navHistoryRef.current.back.length, forward: 0 });
+    void loadChapterIndex(currentChapter.spineIndex - 1, "start");
+  }, [currentChapter, loadChapterIndex, pageState.charOffset, pageState.pageIndex]);
+
+  const goNextChapter = useCallback(() => {
+    if (!currentChapter || currentChapter.spineIndex + 1 >= currentChapter.chapterCount) return;
+    navHistoryRef.current.back.push({
+      spineIndex: currentChapter.spineIndex,
+      pageIndex: pageState.pageIndex,
+      charOffset: pageState.charOffset,
+    });
+    navHistoryRef.current.forward = [];
+    setHistoryCounts({ back: navHistoryRef.current.back.length, forward: 0 });
+    void loadChapterIndex(currentChapter.spineIndex + 1, "start");
+  }, [currentChapter, loadChapterIndex, pageState.charOffset, pageState.pageIndex]);
+
+  const handleHistoryBack = useCallback(() => {
+    if (!currentChapter || navHistoryRef.current.back.length === 0) return;
+    const prev = navHistoryRef.current.back.pop()!;
+    navHistoryRef.current.forward.push({
+      spineIndex: currentChapter.spineIndex,
+      pageIndex: pageState.pageIndex,
+      charOffset: pageState.charOffset,
+    });
+    setHistoryCounts({
+      back: navHistoryRef.current.back.length,
+      forward: navHistoryRef.current.forward.length,
+    });
+    void loadChapterIndex(prev.spineIndex, {
+      pageIndex: prev.pageIndex,
+      charOffset: prev.charOffset,
+    });
+  }, [currentChapter, loadChapterIndex, pageState.charOffset, pageState.pageIndex]);
+
+  const handleHistoryForward = useCallback(() => {
+    if (!currentChapter || navHistoryRef.current.forward.length === 0) return;
+    const nxt = navHistoryRef.current.forward.pop()!;
+    navHistoryRef.current.back.push({
+      spineIndex: currentChapter.spineIndex,
+      pageIndex: pageState.pageIndex,
+      charOffset: pageState.charOffset,
+    });
+    setHistoryCounts({
+      back: navHistoryRef.current.back.length,
+      forward: navHistoryRef.current.forward.length,
+    });
+    void loadChapterIndex(nxt.spineIndex, { pageIndex: nxt.pageIndex, charOffset: nxt.charOffset });
+  }, [currentChapter, loadChapterIndex, pageState.charOffset, pageState.pageIndex]);
 
   // Sync active TTS sentence highlight inside the sandboxed chapter iframe
   useEffect(() => {
@@ -632,11 +702,17 @@ function FlowReaderView() {
     const updateSelectionFromDoc = () => {
       const sel = doc.getSelection();
       if (!sel || sel.isCollapsed) {
+        if (document.activeElement?.closest('[data-testid="selection-popup-menu"]')) {
+          return;
+        }
         setSelection(null);
         return;
       }
       const txt = sel.toString().trim();
       if (!txt) {
+        if (document.activeElement?.closest('[data-testid="selection-popup-menu"]')) {
+          return;
+        }
         setSelection(null);
         return;
       }
@@ -700,6 +776,7 @@ function FlowReaderView() {
       }
     };
     const handleTouchEnd = (ev: TouchEvent) => {
+      window.setTimeout(updateSelectionFromDoc, 75);
       const changed = ev.changedTouches.item(0);
       if (ev.changedTouches.length !== 1 || !changed) return;
       const sel = doc.getSelection();
@@ -715,11 +792,21 @@ function FlowReaderView() {
       }
     };
 
+    let selDebounceTimer: number | null = null;
+    const handleSelectionChange = () => {
+      if (selDebounceTimer) window.clearTimeout(selDebounceTimer);
+      selDebounceTimer = window.setTimeout(updateSelectionFromDoc, 140);
+    };
+
     doc.addEventListener("mouseup", updateSelectionFromDoc);
     doc.addEventListener("keyup", updateSelectionFromDoc);
+    doc.addEventListener("selectionchange", handleSelectionChange);
     doc.addEventListener("click", handleIframeClick);
     doc.addEventListener("touchstart", handleTouchStart, { passive: true });
     doc.addEventListener("touchend", handleTouchEnd, { passive: true });
+    if (isMobileShell) {
+      doc.addEventListener("contextmenu", (e) => e.preventDefault());
+    }
     doc.defaultView?.addEventListener("scroll", handleScroll, { passive: true });
   }, [
     activeBook,
@@ -729,6 +816,7 @@ function FlowReaderView() {
     currentChapter,
     goNextPage,
     goPrevPage,
+    isMobileShell,
     pendingJumpAnnotation,
     scrollAndPulseAnnotation,
     syncMetricsAndPersist,
@@ -896,8 +984,8 @@ function FlowReaderView() {
 
   return (
     <div className="reader-shell" data-testid="reader-view">
-      {/* Top Reader Controls */}
-      {chromeVisible && (
+      {/* Desktop Top Reader Controls (hidden on mobile where MobileReaderChrome takes over) */}
+      {!isMobileShell && chromeVisible && (
         <div className="reader-topbar">
           <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
             <button
@@ -1066,6 +1154,16 @@ function FlowReaderView() {
       <div className="reader-workspace">
         {panel !== "none" && (
           <aside className="reader-sidepanel" aria-label={panel}>
+            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "4px" }}>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setPanel("none")}
+                aria-label={translate(lang, "close")}
+              >
+                <X size={15} />
+              </button>
+            </div>
             {panel === "toc" && (
               <>
                 <h3 style={{ margin: 0 }}>{translate(lang, "readerToc")}</h3>
@@ -1414,50 +1512,103 @@ function FlowReaderView() {
               }}
             />
           )}
-          <button
-            type="button"
-            className="floating-reader-trigger"
-            onClick={(e) => {
-              e.stopPropagation();
-              setFloatingOpen((o) => !o);
-            }}
-            data-testid="floating-settings-btn"
-            aria-label="Okuma Düzeni ve Ayarlar"
-          >
-            <SlidersHorizontal size={16} />
-            <span>
-              S. {globalPageStats.currentGlobalPage}/{globalPageStats.totalGlobalPages}
-            </span>
-          </button>
+          {!isMobileShell && (
+            <>
+              <button
+                type="button"
+                className="floating-reader-trigger"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFloatingOpen((o) => !o);
+                }}
+                data-testid="floating-settings-btn"
+                aria-label="Okuma Düzeni ve Ayarlar"
+              >
+                <SlidersHorizontal size={16} />
+                <span>
+                  S. {globalPageStats.currentGlobalPage}/{globalPageStats.totalGlobalPages}
+                </span>
+              </button>
 
-          <FloatingReaderPanel
-            open={floatingOpen}
-            onClose={() => setFloatingOpen(false)}
-            lang={lang}
-            settings={settings}
-            onUpdateSettings={updateSettings}
-            isBookmarked={isCurrentPageBookmarked}
-            onToggleBookmark={handleBookmarkCurrent}
-            onOpenSidePanel={(p) => {
-              setPanel(p);
-              setFloatingOpen(false);
-            }}
-            ttsPlaying={ttsState === "playing"}
-            onToggleTts={() => {
-              if (ttsState === "playing") {
-                pauseTts();
-              } else if (ttsState === "paused") {
-                void resumeTts();
-              } else {
-                void resumeOrStartTtsFromSaved();
-              }
-            }}
-          />
+              <FloatingReaderPanel
+                open={floatingOpen}
+                onClose={() => setFloatingOpen(false)}
+                lang={lang}
+                settings={settings}
+                onUpdateSettings={updateSettings}
+                isBookmarked={isCurrentPageBookmarked}
+                onToggleBookmark={handleBookmarkCurrent}
+                onOpenSidePanel={(p) => {
+                  setPanel(p);
+                  setFloatingOpen(false);
+                }}
+                ttsPlaying={ttsState === "playing"}
+                onToggleTts={() => {
+                  if (ttsState === "playing") {
+                    pauseTts();
+                  } else if (ttsState === "paused") {
+                    void resumeTts();
+                  } else {
+                    void resumeOrStartTtsFromSaved();
+                  }
+                }}
+              />
+            </>
+          )}
         </div>
       </div>
 
-      {/* TTS Control Dock */}
-      {chromeVisible && (
+      {/* Mobile & Tablet Platform-Aware Chrome (Screenshots 2 & 3) */}
+      {isMobileShell && (
+        <MobileReaderChrome
+          lang={lang}
+          book={activeBook}
+          chapterTitle={currentChapter.title}
+          settings={settings}
+          chromeVisible={chromeVisible}
+          currentPage={globalPageStats.currentGlobalPage}
+          totalPages={globalPageStats.totalGlobalPages}
+          isBookmarked={isCurrentPageBookmarked}
+          canHistoryBack={historyCounts.back > 0}
+          canHistoryForward={historyCounts.forward > 0}
+          ttsState={ttsState}
+          ttsSubtitle={ttsActiveChunk?.text || ttsActiveVoice || currentChapter.title}
+          teleprompterOpen={teleprompterOpen}
+          onCloseBook={() => {
+            const m = lastMeasuredRef.current;
+            if (m) {
+              void saveReaderProgress(m.spineIndex, m.ratio, m.pageIndex, m.charOffset);
+            }
+            setActiveView("library");
+          }}
+          onToggleBookmark={handleBookmarkCurrent}
+          onOpenPanel={(p) => setPanel((cur) => (cur === p ? "none" : p))}
+          onQuickTranslatePage={() => {
+            setPanel("notes");
+            showToast("info", "Çeviri için sayfada herhangi bir cümleyi basılı tutarak seçin.");
+          }}
+          onPrevPage={goPrevPage}
+          onNextPage={goNextPage}
+          onPrevChapter={goPrevChapter}
+          onNextChapter={goNextChapter}
+          onHistoryBack={handleHistoryBack}
+          onHistoryForward={handleHistoryForward}
+          onJumpToPage={(pageNum) => void jumpToGlobalPage(pageNum)}
+          onUpdateSettings={updateSettings}
+          onOpenTeleprompter={() => setTeleprompterOpen(true)}
+          onTtsPlayPause={() => {
+            if (ttsState === "playing") pauseTts();
+            else if (ttsState === "paused") void resumeTts();
+            else void resumeOrStartTtsFromSaved();
+          }}
+          onTtsPrev={() => void prevTtsChunk()}
+          onTtsNext={() => void nextTtsChunk()}
+          onTtsStop={stopTts}
+        />
+      )}
+
+      {/* Desktop TTS Control Dock */}
+      {!isMobileShell && chromeVisible && (
         <div className="tts-bar" role="region" aria-label={translate(lang, "ttsTitle")}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <Volume2 size={16} aria-hidden="true" />
@@ -1552,6 +1703,16 @@ function FlowReaderView() {
               {translate(lang, "ttsStop")}
             </button>
 
+            <button
+              type="button"
+              onClick={() => setTeleprompterOpen(true)}
+              data-testid="open-teleprompter-btn"
+              title="Teleprompter, Emel/Ahmet Nöral Sesler, Uyku Zamanlayıcı & Çevrimdışı İndirme"
+            >
+              <AudioLines size={14} />
+              Teleprompter / Sesler
+            </button>
+
             <label
               style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "12px" }}
             >
@@ -1559,7 +1720,7 @@ function FlowReaderView() {
               <input
                 type="range"
                 min={0.5}
-                max={2.0}
+                max={2.5}
                 step={0.1}
                 value={settings.ttsRate}
                 onChange={(e) => void updateSettings({ ttsRate: Number(e.target.value) })}
@@ -1569,6 +1730,14 @@ function FlowReaderView() {
           </div>
         </div>
       )}
+
+      <TtsTeleprompterModal
+        open={teleprompterOpen}
+        onClose={() => setTeleprompterOpen(false)}
+        onPrevChapter={goPrevChapter}
+        onNextChapter={goNextChapter}
+        onStartFromVisualPage={handleMoveTtsHere}
+      />
 
       {/* Explicit Pre-Send Gemini Cloud TTS Confirmation Dialog */}
       {ttsPendingConsentText && (

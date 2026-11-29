@@ -5,23 +5,31 @@ use windows::Storage::Streams::DataReader;
 
 use crate::error::AppError;
 use crate::settings::AppSettings;
-use crate::tts::provider::{TtsProvider, TtsProviderStatus, TtsRequest};
+use crate::tts::provider::{TtsProvider, TtsProviderStatus, TtsRequest, TtsVoiceInfo};
 
 pub struct LocalWindowsTtsProvider;
 
-fn find_turkish_voice_sync() -> WinResult<Option<(VoiceInformation, String, String)>> {
+fn find_turkish_voice_sync(
+    preferred_id: Option<&str>,
+) -> WinResult<Option<(VoiceInformation, String, String)>> {
     let voices = SpeechSynthesizer::AllVoices()?;
     let count = voices.Size()?;
     let mut fallback_tr: Option<(VoiceInformation, String, String)> = None;
+    let pref = preferred_id.map(|s| s.trim()).filter(|s| !s.is_empty());
 
     for i in 0..count {
         let v = voices.GetAt(i)?;
+        let id = v.Id()?.to_string_lossy();
         let name = v.DisplayName()?.to_string_lossy();
         let lang = v.Language()?.to_string_lossy();
         let name_lower = name.to_ascii_lowercase();
         let lang_lower = lang.to_ascii_lowercase();
 
-        if name_lower.contains("tolga") {
+        if let Some(target_id) = pref {
+            if id == target_id || name == target_id {
+                return Ok(Some((v, name, lang)));
+            }
+        } else if name_lower.contains("tolga") {
             return Ok(Some((v, name, lang)));
         }
         if fallback_tr.is_none() && (lang_lower == "tr-tr" || lang_lower.starts_with("tr")) {
@@ -32,8 +40,48 @@ fn find_turkish_voice_sync() -> WinResult<Option<(VoiceInformation, String, Stri
     Ok(fallback_tr)
 }
 
-fn synthesize_tolga_sync(text: &str, rate: f32) -> Result<(Vec<u8>, String), AppError> {
-    let Some((voice, voice_name, _lang)) = find_turkish_voice_sync()
+pub fn list_windows_voices() -> Vec<TtsVoiceInfo> {
+    let Ok(voices) = SpeechSynthesizer::AllVoices() else {
+        return Vec::new();
+    };
+    let Ok(count) = voices.Size() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for i in 0..count {
+        if let Ok(v) = voices.GetAt(i) {
+            let id = v.Id().map(|s| s.to_string_lossy()).unwrap_or_default();
+            let name = v
+                .DisplayName()
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+            let lang = v
+                .Language()
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+            let lower = lang.to_ascii_lowercase();
+            if lower.starts_with("tr") || lower.starts_with("en") {
+                out.push(TtsVoiceInfo {
+                    id,
+                    name,
+                    lang,
+                    provider: "local".to_string(),
+                    offline: true,
+                    quality: "Windows OneCore".to_string(),
+                    downloaded: Some(true),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn synthesize_tolga_sync(
+    text: &str,
+    rate: f32,
+    preferred_id: Option<&str>,
+) -> Result<(Vec<u8>, String), AppError> {
+    let Some((voice, voice_name, _lang)) = find_turkish_voice_sync(preferred_id)
         .map_err(|e| AppError::Tts(format!("Windows OneCore sesleri sorgulanamadı: {e}")))?
     else {
         return Err(AppError::Tts(
@@ -47,7 +95,7 @@ fn synthesize_tolga_sync(text: &str, rate: f32) -> Result<(Vec<u8>, String), App
         .SetVoice(&voice)
         .map_err(|e| AppError::Tts(format!("Türkçe ses seçilemedi: {e}")))?;
     if let Ok(opts) = synth.Options() {
-        let _ = opts.SetSpeakingRate(f64::from(rate.clamp(0.5, 2.0)));
+        let _ = opts.SetSpeakingRate(f64::from(rate.clamp(0.5, 2.5)));
     }
 
     let stream = synth
@@ -86,15 +134,19 @@ fn synthesize_tolga_sync(text: &str, rate: f32) -> Result<(Vec<u8>, String), App
 pub async fn synthesize_windows_offline(
     text: &str,
     rate: f32,
+    preferred_id: Option<&str>,
 ) -> Result<(Vec<u8>, String), AppError> {
     let text_owned = text.to_string();
-    tokio::task::spawn_blocking(move || synthesize_tolga_sync(&text_owned, rate))
-        .await
-        .map_err(|e| AppError::Tts(format!("TTS iş parçacığı hatası: {e}")))?
+    let pref_owned = preferred_id.map(|s| s.to_string());
+    tokio::task::spawn_blocking(move || {
+        synthesize_tolga_sync(&text_owned, rate, pref_owned.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::Tts(format!("TTS iş parçacığı hatası: {e}")))?
 }
 
 pub fn probe_windows_voice() -> TtsProviderStatus {
-    match find_turkish_voice_sync() {
+    match find_turkish_voice_sync(None) {
         Ok(Some((_, name, lang))) => TtsProviderStatus {
             provider_id: "local".to_string(),
             available: true,
@@ -142,7 +194,9 @@ impl TtsProvider for LocalWindowsTtsProvider {
     }
 
     async fn synthesize(&self, req: &TtsRequest) -> Result<(Vec<u8>, String, String), AppError> {
-        let (wav, voice_name) = synthesize_windows_offline(&req.text, req.rate).await?;
+        let pref = (!req.settings.local_voice_id.is_empty())
+            .then_some(req.settings.local_voice_id.as_str());
+        let (wav, voice_name) = synthesize_windows_offline(&req.text, req.rate, pref).await?;
         Ok((wav, voice_name, req.text.clone()))
     }
 }
@@ -163,7 +217,7 @@ mod tests {
                 .unwrap();
             if status.available {
                 assert!(status.voice_name.to_ascii_lowercase().contains("tr"));
-                let (wav, voice) = synthesize_windows_offline("Merhaba ESSVB okuyucu.", 1.0)
+                let (wav, voice) = synthesize_windows_offline("Merhaba ESSVB okuyucu.", 1.0, None)
                     .await
                     .unwrap();
                 assert!(!voice.is_empty());

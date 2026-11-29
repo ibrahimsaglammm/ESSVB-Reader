@@ -1350,11 +1350,13 @@ fn validate_reading_status(status: &str) -> Result<&'static str, AppError> {
 
 fn validate_highlight_color(color: &str) -> Result<&'static str, AppError> {
     match color {
+        "red" => Ok("red"),
         "yellow" => Ok("yellow"),
         "green" => Ok("green"),
+        "purple" => Ok("purple"),
+        "turquoise" => Ok("turquoise"),
         "blue" => Ok("blue"),
         "pink" => Ok("pink"),
-        "purple" => Ok("purple"),
         _ => Err(AppError::Validation(format!(
             "Geçersiz vurgulama rengi: {color}"
         ))),
@@ -1501,5 +1503,18 @@ mod tests {
         assert_eq!(db.list_bookmarks(&id).unwrap().len(), 1);
         db.delete_bookmark(&bm.id).unwrap();
         assert_eq!(db.list_bookmarks(&id).unwrap().len(), 0);
+
+        for color in [
+            "red",
+            "yellow",
+            "green",
+            "purple",
+            "turquoise",
+            "blue",
+            "pink",
+        ] {
+            assert_eq!(validate_highlight_color(color).unwrap(), color);
+        }
+        assert!(validate_highlight_color("invalid").is_err());
     }
 }

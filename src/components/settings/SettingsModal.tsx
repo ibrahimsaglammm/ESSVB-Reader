@@ -255,10 +255,46 @@ export function SettingsModal() {
                   data-testid="tts-provider-select"
                 >
                   <option value="local">{translate(lang, "ttsLocalLabel")}</option>
+                  <option value="edge">{translate(lang, "ttsEdgeLabel")}</option>
+                  <option value="piper">{translate(lang, "ttsPiperLabel")}</option>
                   <option value="ollama">{translate(lang, "ttsOllamaLabel")}</option>
                   <option value="gemini">{translate(lang, "ttsGeminiLabel")}</option>
                 </select>
               </div>
+
+              {settings.ttsProvider === "edge" && (
+                <div className="alert-box">
+                  <div className="field-group">
+                    <label htmlFor="set-edge-voice">Doğal Nöral Ses (Emel / Ahmet)</label>
+                    <select
+                      id="set-edge-voice"
+                      value={settings.edgeVoice}
+                      onChange={(e) => void updateSettings({ edgeVoice: e.target.value })}
+                    >
+                      <option value="tr-TR-EmelNeural">Emel (Doğal Türkçe Kadın)</option>
+                      <option value="tr-TR-AhmetNeural">Ahmet (Doğal Türkçe Erkek)</option>
+                      <option value="en-US-AvaNeural">Ava (Natural English Female)</option>
+                      <option value="en-US-AndrewNeural">Andrew (Natural English Male)</option>
+                    </select>
+                  </div>
+                  <label
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      marginTop: "8px",
+                      fontSize: "13px",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={settings.ttsHybridFallback}
+                      onChange={(e) => void updateSettings({ ttsHybridFallback: e.target.checked })}
+                    />
+                    İnternet kesildiğinde otomatik çevrimdışı yerel sese geç (Karma Koruma)
+                  </label>
+                </div>
+              )}
 
               <div
                 style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}
@@ -422,7 +458,7 @@ export function SettingsModal() {
                     <input
                       type="number"
                       min={5}
-                      max={500}
+                      max={2048}
                       value={settings.ttsCacheMaxMb}
                       onChange={(e) =>
                         void updateSettings({ ttsCacheMaxMb: Number(e.target.value) })

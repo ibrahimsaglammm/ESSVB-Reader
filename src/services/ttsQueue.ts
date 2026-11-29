@@ -2,11 +2,13 @@ import type { TextChunk, TtsSynthesisResponse } from "../types/models";
 
 export interface TtsQueueCallbacks {
   synthesize: (text: string, rate: number) => Promise<TtsSynthesisResponse>;
+  synthesizeOfflineFallback?: (text: string, rate: number) => Promise<TtsSynthesisResponse>;
+  canHybridFallback?: () => boolean;
   shouldUseDirect?: () => boolean;
   speakDirect?: (
     text: string,
     rate: number,
-  ) => Promise<{ status: "done" | "stopped"; voiceName: string }>;
+  ) => Promise<{ status: "done" | "stopped" | "paused"; voiceName: string; charOffset?: number }>;
   pauseDirect?: () => Promise<void>;
   resumeDirect?: () => Promise<void>;
   stopDirect?: () => Promise<void>;
@@ -22,9 +24,11 @@ export interface TtsQueueCallbacks {
 }
 
 /**
- * Sequential chunk player with zero silent fallback across providers.
- * Supports both WAV synthesis (`HTMLAudioElement`) on desktop/Ollama/Gemini
- * and direct OS speech (`speakDirect`) on Android Kotlin, iOS Swift, and Safari PWA.
+ * Pre-buffered sequential chunk player supporting:
+ * - Zero silent fallback to cloud providers (only explicit hybrid Edge -> local offline safety net)
+ * - 2-chunk lookahead prefetch for instant sentence transitions
+ * - Native Android/iOS mid-sentence pause offset resume
+ * - Arbitrary sentence seek & A-B loop repeat
  */
 export class TtsQueueController {
   private chunks: TextChunk[] = [];
@@ -35,6 +39,9 @@ export class TtsQueueController {
   private runToken = 0;
   private directActive = false;
   private directNeedsReplayOnResume = false;
+  private directPauseCharOffset = 0;
+  private loopRange: { start: number; end: number } | null = null;
+  private prefetchCache = new Map<number, Promise<TtsSynthesisResponse>>();
   private readonly callbacks: TtsQueueCallbacks;
 
   constructor(callbacks: TtsQueueCallbacks) {
@@ -54,16 +61,35 @@ export class TtsQueueController {
   }
 
   public setRate(rate: number): void {
-    this.rate = Math.min(2.0, Math.max(0.5, rate));
+    const next = Math.min(2.5, Math.max(0.5, rate));
+    if (Math.abs(next - this.rate) > 0.01) {
+      this.prefetchCache.clear();
+    }
+    this.rate = next;
   }
 
-  public async start(chunks: TextChunk[], rate: number): Promise<void> {
+  public invalidatePrefetch(): void {
+    this.prefetchCache.clear();
+  }
+
+  public setLoopRange(range: { start: number; end: number } | null): void {
+    this.loopRange = range;
+  }
+
+  public async start(chunks: TextChunk[], rate: number, startIndex = 0): Promise<void> {
     this.stop();
     if (chunks.length === 0) return;
     this.chunks = chunks;
-    this.currentIndex = 0;
+    const clampedIdx = Math.max(0, Math.min(chunks.length - 1, startIndex));
+    this.currentIndex = clampedIdx;
     this.setRate(rate);
-    await this.playIndex(0);
+    await this.playIndex(clampedIdx);
+  }
+
+  public async jumpToIndex(index: number): Promise<void> {
+    if (index < 0 || index >= this.chunks.length) return;
+    this.directPauseCharOffset = 0;
+    await this.playIndex(index);
   }
 
   public pause(): void {
@@ -84,7 +110,9 @@ export class TtsQueueController {
     if (this.directActive && this.callbacks.speakDirect) {
       if (this.directNeedsReplayOnResume) {
         this.directNeedsReplayOnResume = false;
-        await this.playIndex(this.currentIndex);
+        const resumeOffset = this.directPauseCharOffset;
+        this.directPauseCharOffset = 0;
+        await this.playIndex(this.currentIndex, resumeOffset);
         return;
       }
       this.setState("playing");
@@ -102,8 +130,10 @@ export class TtsQueueController {
   }
 
   public async next(): Promise<void> {
-    if (this.currentIndex + 1 < this.chunks.length) {
-      await this.playIndex(this.currentIndex + 1);
+    this.directPauseCharOffset = 0;
+    const nextIdx = this.computeNextIndex(this.currentIndex);
+    if (nextIdx !== null) {
+      await this.playIndex(nextIdx);
     } else {
       this.stop();
       this.callbacks.onComplete();
@@ -111,6 +141,7 @@ export class TtsQueueController {
   }
 
   public async prev(): Promise<void> {
+    this.directPauseCharOffset = 0;
     const target = Math.max(0, this.currentIndex - 1);
     await this.playIndex(target);
   }
@@ -118,6 +149,9 @@ export class TtsQueueController {
   public stop(): void {
     this.runToken += 1;
     this.directNeedsReplayOnResume = false;
+    this.directPauseCharOffset = 0;
+    this.prefetchCache.clear();
+    this.loopRange = null;
     if (this.directActive) {
       this.directActive = false;
       void this.callbacks.stopDirect?.();
@@ -132,6 +166,16 @@ export class TtsQueueController {
     this.setState("idle");
   }
 
+  private computeNextIndex(index: number): number | null {
+    if (this.loopRange && index >= this.loopRange.end) {
+      return Math.max(0, Math.min(this.chunks.length - 1, this.loopRange.start));
+    }
+    if (index + 1 < this.chunks.length) {
+      return index + 1;
+    }
+    return null;
+  }
+
   private setState(next: "idle" | "playing" | "paused" | "loading" | "error"): void {
     this.state = next;
     this.callbacks.onStateChange(next);
@@ -141,6 +185,8 @@ export class TtsQueueController {
     this.runToken += 1;
     this.directActive = false;
     this.directNeedsReplayOnResume = false;
+    this.directPauseCharOffset = 0;
+    this.prefetchCache.clear();
     if (this.audio) {
       this.audio.pause();
       this.audio = null;
@@ -149,7 +195,29 @@ export class TtsQueueController {
     this.callbacks.onError(message);
   }
 
-  private async playIndex(index: number): Promise<void> {
+  private getOrSynthesize(index: number, chunkText: string): Promise<TtsSynthesisResponse> {
+    const existing = this.prefetchCache.get(index);
+    if (existing) {
+      return existing;
+    }
+    const promise = this.callbacks.synthesize(chunkText, this.rate);
+    this.prefetchCache.set(index, promise);
+    promise.catch(() => {
+      this.prefetchCache.delete(index);
+    });
+    return promise;
+  }
+
+  private warmLookahead(currentIdx: number): void {
+    for (const offset of [1, 2]) {
+      const targetIdx = currentIdx + offset;
+      const targetChunk = this.chunks[targetIdx];
+      if (!targetChunk || this.prefetchCache.has(targetIdx)) continue;
+      void this.getOrSynthesize(targetIdx, targetChunk.text).catch(() => undefined);
+    }
+  }
+
+  private async playIndex(index: number, sliceOffset = 0): Promise<void> {
     const chunk = this.chunks[index];
     if (!chunk) {
       this.stop();
@@ -172,48 +240,33 @@ export class TtsQueueController {
       (this.callbacks.shouldUseDirect ? this.callbacks.shouldUseDirect() : true);
 
     if (wantsDirect && this.callbacks.speakDirect) {
-      this.directActive = true;
-      this.callbacks.onChunkStart(chunk, index, this.chunks.length, {
-        audioBase64: "",
-        mimeType: "audio/native",
-        providerId: "local",
-        voiceName: "Yerel Cihaz Sesi",
-        fromCache: false,
-        preparedText: chunk.text,
-      });
-      this.setState("playing");
-      try {
-        const res = await this.callbacks.speakDirect(chunk.text, this.rate);
-        if (token !== this.runToken) return;
-        if (res.status === "stopped") {
-          if (this.state === "paused") {
-            this.directNeedsReplayOnResume = true;
-          }
-          return;
-        }
-        if (index + 1 < this.chunks.length) {
-          await this.playIndex(index + 1);
-        } else {
-          this.stop();
-          this.callbacks.onComplete();
-        }
-      } catch (err) {
-        if (token !== this.runToken) return;
-        const msg =
-          err instanceof Error
-            ? err.message
-            : typeof err === "object" && err !== null && "message" in err
-              ? String((err as { message: unknown }).message)
-              : String(err);
-        this.fail(msg);
-      }
+      await this.playDirectChunk(chunk, index, token, sliceOffset);
       return;
     }
 
     this.directActive = false;
     this.setState("loading");
     try {
-      const resp = await this.callbacks.synthesize(chunk.text, this.rate);
+      let resp: TtsSynthesisResponse;
+      try {
+        resp = await this.getOrSynthesize(index, chunk.text);
+      } catch (primaryErr) {
+        if (token !== this.runToken) return;
+        if (this.callbacks.canHybridFallback?.()) {
+          if (this.callbacks.speakDirect) {
+            await this.playDirectChunk(chunk, index, token, sliceOffset);
+            return;
+          }
+          if (this.callbacks.synthesizeOfflineFallback) {
+            resp = await this.callbacks.synthesizeOfflineFallback(chunk.text, this.rate);
+          } else {
+            throw primaryErr;
+          }
+        } else {
+          throw primaryErr;
+        }
+      }
+
       if (token !== this.runToken) return;
 
       const audioSrc = `data:${resp.mimeType};base64,${resp.audioBase64}`;
@@ -222,11 +275,13 @@ export class TtsQueueController {
 
       this.callbacks.onChunkStart(chunk, index, this.chunks.length, resp);
       this.setState("playing");
+      this.warmLookahead(index);
 
       audio.onended = () => {
         if (token !== this.runToken) return;
-        if (index + 1 < this.chunks.length) {
-          void this.playIndex(index + 1);
+        const nextIdx = this.computeNextIndex(index);
+        if (nextIdx !== null) {
+          void this.playIndex(nextIdx);
         } else {
           this.stop();
           this.callbacks.onComplete();
@@ -239,6 +294,58 @@ export class TtsQueueController {
       };
 
       await audio.play();
+    } catch (err) {
+      if (token !== this.runToken) return;
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === "object" && err !== null && "message" in err
+            ? String((err as { message: unknown }).message)
+            : String(err);
+      this.fail(msg);
+    }
+  }
+
+  private async playDirectChunk(
+    chunk: TextChunk,
+    index: number,
+    token: number,
+    sliceOffset: number,
+  ): Promise<void> {
+    if (!this.callbacks.speakDirect) return;
+    this.directActive = true;
+    const textToSpeak =
+      sliceOffset > 0 && sliceOffset < chunk.text.length
+        ? chunk.text.slice(sliceOffset).trim() || chunk.text
+        : chunk.text;
+    this.callbacks.onChunkStart(chunk, index, this.chunks.length, {
+      audioBase64: "",
+      mimeType: "audio/native",
+      providerId: "local",
+      voiceName: "Yerel Cihaz Sesi",
+      fromCache: false,
+      preparedText: chunk.text,
+    });
+    this.setState("playing");
+    try {
+      const res = await this.callbacks.speakDirect(textToSpeak, this.rate);
+      if (token !== this.runToken) return;
+      if (res.status === "paused" || (res.status === "stopped" && this.state === "paused")) {
+        this.directNeedsReplayOnResume = true;
+        this.directPauseCharOffset = sliceOffset + Math.max(0, res.charOffset ?? 0);
+        this.setState("paused");
+        return;
+      }
+      if (res.status === "stopped") {
+        return;
+      }
+      const nextIdx = this.computeNextIndex(index);
+      if (nextIdx !== null) {
+        await this.playIndex(nextIdx);
+      } else {
+        this.stop();
+        this.callbacks.onComplete();
+      }
     } catch (err) {
       if (token !== this.runToken) return;
       const msg =

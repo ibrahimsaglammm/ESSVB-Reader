@@ -5,8 +5,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use tauri::{AppHandle, State};
 use tauri_plugin_essvb_tts::{
-    CopyContentUriRequest, EssvbTtsExt, MobileTtsInfo, NowPlayingRequest, SpeakChunkRequest,
-    SpeakChunkResponse,
+    CopyContentUriRequest, EssvbTtsExt, MobileTtsInfo, MobileVoiceDto, NowPlayingRequest,
+    SpeakChunkRequest, SpeakChunkResponse,
 };
 use uuid::Uuid;
 
@@ -32,7 +32,13 @@ use crate::settings::{load_settings, save_settings, AppSettings};
 use crate::tts::cache::TtsCacheStats;
 use crate::tts::chunker::{split_text_for_tts, TextChunk};
 use crate::tts::ollama::list_ollama_models;
-use crate::tts::provider::{TtsProviderStatus, TtsSynthesisResponse};
+use crate::tts::piper_offline::{
+    delete_offline_voice_pack, download_offline_voice_pack, list_offline_voice_packs,
+    OfflineVoicePackInfo,
+};
+use crate::tts::provider::{
+    ChapterPrefetchResult, TtsProviderStatus, TtsSynthesisResponse, TtsVoiceInfo,
+};
 use crate::tts::TtsManager;
 use crate::updater::{
     check_for_updates, download_and_launch_update, get_app_version_info, AppVersionInfo,
@@ -506,6 +512,94 @@ pub async fn synthesize_tts_chunk(
 }
 
 #[tauri::command]
+pub async fn synthesize_local_offline_cmd(
+    state: State<'_, AppState>,
+    text: String,
+    rate: Option<f32>,
+) -> Result<TtsSynthesisResponse, AppError> {
+    let settings = load_settings(&state.db)?;
+    state
+        .tts
+        .synthesize_with_provider("local", &text, &settings, rate)
+        .await
+}
+
+#[tauri::command]
+pub async fn list_tts_voices_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<TtsVoiceInfo>, AppError> {
+    Ok(state.tts.list_all_voices().await)
+}
+
+#[tauri::command]
+pub fn list_offline_voice_packs_cmd(
+    state: State<'_, AppState>,
+) -> Result<Vec<OfflineVoicePackInfo>, AppError> {
+    Ok(list_offline_voice_packs(state.tts.base_dir()))
+}
+
+#[tauri::command]
+pub async fn download_offline_voice_pack_cmd(
+    state: State<'_, AppState>,
+    voice_id: String,
+    user_confirmed: bool,
+) -> Result<OfflineVoicePackInfo, AppError> {
+    download_offline_voice_pack(state.tts.base_dir(), &voice_id, user_confirmed).await
+}
+
+#[tauri::command]
+pub fn delete_offline_voice_pack_cmd(
+    state: State<'_, AppState>,
+    voice_id: String,
+) -> Result<(), AppError> {
+    delete_offline_voice_pack(state.tts.base_dir(), &voice_id)
+}
+
+#[tauri::command]
+pub async fn prefetch_tts_chapter_cmd(
+    state: State<'_, AppState>,
+    book_id: String,
+    spine_index: usize,
+    rate: Option<f32>,
+) -> Result<ChapterPrefetchResult, AppError> {
+    let settings = load_settings(&state.db)?;
+    let doc_path = state.db.get_book_epub_path(&book_id)?;
+    let chapter =
+        tokio::task::spawn_blocking(move || load_document_chapter(&doc_path, spine_index, ""))
+            .await
+            .map_err(|e| AppError::Io(e.to_string()))??;
+
+    let chunks = split_text_for_tts(&chapter.plain_text, 340);
+    let total_chunks = chunks.len();
+    let provider_id = if cfg!(any(target_os = "android", target_os = "ios"))
+        && settings.tts_provider == "local"
+    {
+        "edge"
+    } else {
+        settings.tts_provider.as_str()
+    };
+
+    let mut cached_chunks = 0usize;
+    let mut voice_name = String::new();
+    for chunk in chunks.iter().take(120) {
+        let res = state
+            .tts
+            .synthesize_with_provider(provider_id, &chunk.text, &settings, rate)
+            .await?;
+        if voice_name.is_empty() {
+            voice_name = res.voice_name;
+        }
+        cached_chunks += 1;
+    }
+
+    Ok(ChapterPrefetchResult {
+        cached_chunks,
+        total_chunks,
+        voice_name,
+    })
+}
+
+#[tauri::command]
 pub async fn list_ollama_models_cmd(
     state: State<'_, AppState>,
     base_url: Option<String>,
@@ -595,14 +689,35 @@ pub fn mobile_tts_info(app: AppHandle) -> Result<MobileTtsInfo, AppError> {
 }
 
 #[tauri::command]
+pub fn mobile_tts_list_voices(app: AppHandle) -> Result<Vec<MobileVoiceDto>, AppError> {
+    app.essvb_tts()
+        .list_voices()
+        .map(|r| r.voices)
+        .map_err(|e| AppError::Tts(e.to_string()))
+}
+
+#[tauri::command]
+pub fn mobile_tts_open_settings(app: AppHandle) -> Result<(), AppError> {
+    app.essvb_tts()
+        .open_tts_settings()
+        .map_err(|e| AppError::Tts(e.to_string()))
+}
+
+#[tauri::command]
 pub fn mobile_tts_speak_chunk(
     app: AppHandle,
     text: String,
     rate: f32,
     lang: String,
+    voice_id: Option<String>,
 ) -> Result<SpeakChunkResponse, AppError> {
     app.essvb_tts()
-        .speak_chunk(SpeakChunkRequest { text, rate, lang })
+        .speak_chunk(SpeakChunkRequest {
+            text,
+            rate,
+            lang,
+            voice_id: voice_id.unwrap_or_default(),
+        })
         .map_err(|e| AppError::Tts(e.to_string()))
 }
 

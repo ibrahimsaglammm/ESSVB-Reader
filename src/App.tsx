@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { BookOpen, ExternalLink, Info, Library, NotebookPen, Settings, X } from "lucide-react";
 import { translate } from "./i18n";
-import { isDesktopTauri } from "./services/tauriBridge";
+import { isDesktopTauri, isMobileDevice } from "./services/tauriBridge";
 import { useAppStore } from "./store/useAppStore";
 import { UpdatePromptBanner } from "./components/common/UpdatePromptBanner";
 import { UpdateAvailableModal } from "./components/common/UpdateAvailableModal";
@@ -39,11 +39,31 @@ export function App() {
   const openBookInNewWindow = useAppStore((s) => s.openBookInNewWindow);
 
   const lang = settings.language;
-  const version = versionInfo?.version ?? "0.2.3";
+  const version = versionInfo?.version ?? "0.3.0";
+  const teleprompterOpen = useAppStore((s) => s.teleprompterOpen);
+  const setTeleprompterOpen = useAppStore((s) => s.setTeleprompterOpen);
+  const isMobileReaderFullscreen =
+    isMobileDevice() && activeView === "reader" && Boolean(activeBook);
 
   useEffect(() => {
     void initialize();
   }, [initialize]);
+
+  // Android / mobile hardware Back button integration
+  useEffect(() => {
+    if (!isMobileReaderFullscreen || typeof window === "undefined") return;
+    window.history.pushState({ essvbReader: true }, "");
+    const onPopState = () => {
+      if (useAppStore.getState().teleprompterOpen) {
+        setTeleprompterOpen(false);
+        window.history.pushState({ essvbReader: true }, "");
+      } else {
+        setActiveView("library");
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [isMobileReaderFullscreen, setActiveView, setTeleprompterOpen]);
 
   // Continuous periodic GitHub Releases update check when enabled
   useEffect(() => {
@@ -135,64 +155,66 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <header className="top-nav">
-        <div className="brand-group">
-          <span className="brand-title">{translate(lang, "appName")}</span>
-          <span className="version-pill" data-testid="header-version-pill">
-            {translate(lang, "versionBadge", { version })}
-          </span>
-        </div>
+      {!isMobileReaderFullscreen && (
+        <header className="top-nav">
+          <div className="brand-group">
+            <span className="brand-title">{translate(lang, "appName")}</span>
+            <span className="version-pill" data-testid="header-version-pill">
+              {translate(lang, "versionBadge", { version })}
+            </span>
+          </div>
 
-        <nav className="nav-tabs" aria-label="Ana Gezinme">
-          <button
-            type="button"
-            className={`nav-tab ${activeView === "library" ? "active" : ""}`}
-            onClick={() => setActiveView("library")}
-            data-testid="nav-library-btn"
-          >
-            <Library size={15} />
-            {translate(lang, "navLibrary")}
-          </button>
-
-          {activeBook && (
+          <nav className="nav-tabs" aria-label="Ana Gezinme">
             <button
               type="button"
-              className={`nav-tab ${activeView === "reader" ? "active" : ""}`}
-              onClick={() => setActiveView("reader")}
-              data-testid="nav-reader-btn"
+              className={`nav-tab ${activeView === "library" ? "active" : ""}`}
+              onClick={() => setActiveView("library")}
+              data-testid="nav-library-btn"
             >
-              <BookOpen size={15} />
-              {translate(lang, "navReader")}
+              <Library size={15} />
+              {translate(lang, "navLibrary")}
             </button>
-          )}
 
-          <button
-            type="button"
-            className={`nav-tab ${activeView === "notes" ? "active" : ""}`}
-            onClick={() => setActiveView("notes")}
-            data-testid="nav-notes-btn"
-          >
-            <NotebookPen size={15} />
-            {translate(lang, "navNotes")}
-          </button>
+            {activeBook && (
+              <button
+                type="button"
+                className={`nav-tab ${activeView === "reader" ? "active" : ""}`}
+                onClick={() => setActiveView("reader")}
+                data-testid="nav-reader-btn"
+              >
+                <BookOpen size={15} />
+                {translate(lang, "navReader")}
+              </button>
+            )}
 
-          <button
-            type="button"
-            onClick={() => openSettings("general")}
-            data-testid="nav-settings-btn"
-          >
-            <Settings size={15} />
-            {translate(lang, "navSettings")}
-          </button>
+            <button
+              type="button"
+              className={`nav-tab ${activeView === "notes" ? "active" : ""}`}
+              onClick={() => setActiveView("notes")}
+              data-testid="nav-notes-btn"
+            >
+              <NotebookPen size={15} />
+              {translate(lang, "navNotes")}
+            </button>
 
-          <button type="button" onClick={() => openSettings("about")} data-testid="nav-about-btn">
-            <Info size={15} />
-            {translate(lang, "navAbout")}
-          </button>
-        </nav>
-      </header>
+            <button
+              type="button"
+              onClick={() => openSettings("general")}
+              data-testid="nav-settings-btn"
+            >
+              <Settings size={15} />
+              {translate(lang, "navSettings")}
+            </button>
 
-      {openBookTabs.length > 0 && (
+            <button type="button" onClick={() => openSettings("about")} data-testid="nav-about-btn">
+              <Info size={15} />
+              {translate(lang, "navAbout")}
+            </button>
+          </nav>
+        </header>
+      )}
+
+      {openBookTabs.length > 0 && !isMobileReaderFullscreen && (
         <div
           className="book-tabbar"
           role="tablist"
@@ -292,6 +314,7 @@ export function App() {
           {toast.message}
         </div>
       )}
+      {teleprompterOpen && !isMobileReaderFullscreen && <div className="sr-only" />}
     </div>
   );
 }

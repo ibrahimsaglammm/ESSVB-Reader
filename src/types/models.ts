@@ -1,12 +1,12 @@
 export type ReadingStatus = "to_read" | "reading" | "finished";
-export type HighlightColor = "yellow" | "green" | "blue" | "pink" | "purple";
+export type HighlightColor = "red" | "yellow" | "green" | "purple" | "turquoise" | "blue" | "pink";
 export type HighlightStyle = "solid" | "underline" | "strikethrough" | "wavy";
 export type TextAssistMode = "translate" | "dictionary" | "ask";
 export type ReaderLayoutMode = "paginated-1" | "paginated-2" | "scroll";
 export type ThemePreset = "light" | "dark" | "sepia" | "high-contrast" | "custom";
 export type FontFamily = "serif" | "sans" | "mono";
 export type TextAlign = "left" | "justify";
-export type TtsProviderId = "local" | "ollama" | "gemini";
+export type TtsProviderId = "local" | "edge" | "piper" | "ollama" | "gemini";
 export type AppLanguage = "tr" | "en";
 
 export interface AppVersionInfo {
@@ -228,6 +228,11 @@ export interface AppSettings {
   ttsRate: number;
   ttsCacheMaxMb: number;
   linuxPiperModelPath: string;
+  edgeVoice: string;
+  localVoiceId: string;
+  piperVoiceId: string;
+  ttsHybridFallback: boolean;
+  teleprompterFontScale: number;
   ollamaUrl: string;
   ollamaModel: string;
   geminiTtsEnabled: boolean;
@@ -273,4 +278,29 @@ export interface TtsCacheStats {
   fileCount: number;
   totalBytes: number;
   maxBytes: number;
+}
+
+export interface TtsVoiceInfo {
+  id: string;
+  name: string;
+  lang: string;
+  provider: TtsProviderId;
+  offline: boolean;
+  quality: string;
+  downloaded?: boolean;
+}
+
+export interface OfflineVoicePackInfo {
+  id: string;
+  name: string;
+  lang: string;
+  sizeMb: number;
+  installed: boolean;
+  modelPath: string;
+}
+
+export interface ChapterPrefetchResult {
+  cachedChunks: number;
+  totalChunks: number;
+  voiceName: string;
 }

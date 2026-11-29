@@ -4,6 +4,7 @@ import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist/types/src/display/api";
 import {
   ArrowLeft,
+  AudioLines,
   Bookmark,
   ChevronLeft,
   ChevronRight,
@@ -15,11 +16,14 @@ import {
   Square,
   Trash2,
   Volume2,
+  X,
 } from "lucide-react";
 import { translate } from "../../i18n";
-import { getApiBridge } from "../../services/tauriBridge";
+import { getApiBridge, isMobileDevice } from "../../services/tauriBridge";
 import { useAppStore } from "../../store/useAppStore";
 import { FloatingReaderPanel } from "./FloatingReaderPanel";
+import { MobileReaderChrome } from "./MobileReaderChrome";
+import { TtsTeleprompterModal } from "./TtsTeleprompterModal";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -49,8 +53,13 @@ export function PdfReaderView() {
   const pauseTts = useAppStore((s) => s.pauseTts);
   const resumeTts = useAppStore((s) => s.resumeTts);
   const stopTts = useAppStore((s) => s.stopTts);
+  const prevTtsChunk = useAppStore((s) => s.prevTtsChunk);
+  const nextTtsChunk = useAppStore((s) => s.nextTtsChunk);
+  const teleprompterOpen = useAppStore((s) => s.teleprompterOpen);
+  const setTeleprompterOpen = useAppStore((s) => s.setTeleprompterOpen);
 
   const lang = settings.language;
+  const isMobileShell = isMobileDevice();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const leftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rightCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -354,7 +363,7 @@ export function PdfReaderView() {
 
   return (
     <div className="reader-shell" data-testid="pdf-reader-view">
-      {chromeVisible && (
+      {!isMobileShell && chromeVisible && (
         <div className="reader-topbar">
           <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
             <button
@@ -456,6 +465,16 @@ export function PdfReaderView() {
       <div className="reader-workspace">
         {sidePanel !== "none" && (
           <aside className="reader-sidepanel" aria-label={sidePanel}>
+            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "4px" }}>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setSidePanel("none")}
+                aria-label={translate(lang, "close")}
+              >
+                <X size={15} />
+              </button>
+            </div>
             {sidePanel === "toc" && (
               <>
                 <h3 style={{ margin: 0 }}>{translate(lang, "readerToc")}</h3>
@@ -583,44 +602,95 @@ export function PdfReaderView() {
             </div>
           )}
 
-          <button
-            type="button"
-            className="floating-reader-trigger"
-            onClick={(e) => {
-              e.stopPropagation();
-              setFloatingOpen((o) => !o);
-            }}
-            data-testid="floating-settings-btn"
-            aria-label="Okuma Düzeni ve Ayarlar"
-          >
-            <SlidersHorizontal size={16} />
-            <span>
-              S. {currentPage}/{numPages}
-            </span>
-          </button>
+          {!isMobileShell && (
+            <>
+              <button
+                type="button"
+                className="floating-reader-trigger"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFloatingOpen((o) => !o);
+                }}
+                data-testid="floating-settings-btn"
+                aria-label="Okuma Düzeni ve Ayarlar"
+              >
+                <SlidersHorizontal size={16} />
+                <span>
+                  S. {currentPage}/{numPages}
+                </span>
+              </button>
 
-          <FloatingReaderPanel
-            open={floatingOpen}
-            onClose={() => setFloatingOpen(false)}
-            lang={lang}
-            settings={settings}
-            onUpdateSettings={updateSettings}
-            isPdf
-            pdfZoom={zoom}
-            onChangePdfZoom={setZoom}
-            isBookmarked={isCurrentBookmarked}
-            onToggleBookmark={handleToggleBookmark}
-            onOpenSidePanel={(p) => {
-              setSidePanel(p === "notes" ? "bookmarks" : p);
-              setFloatingOpen(false);
-            }}
-            ttsPlaying={ttsState === "playing"}
-            onToggleTts={() => void handleSpeakPdfPage()}
-          />
+              <FloatingReaderPanel
+                open={floatingOpen}
+                onClose={() => setFloatingOpen(false)}
+                lang={lang}
+                settings={settings}
+                onUpdateSettings={updateSettings}
+                isPdf
+                pdfZoom={zoom}
+                onChangePdfZoom={setZoom}
+                isBookmarked={isCurrentBookmarked}
+                onToggleBookmark={handleToggleBookmark}
+                onOpenSidePanel={(p) => {
+                  setSidePanel(p === "notes" ? "bookmarks" : p);
+                  setFloatingOpen(false);
+                }}
+                ttsPlaying={ttsState === "playing"}
+                onToggleTts={() => void handleSpeakPdfPage()}
+              />
+            </>
+          )}
         </div>
       </div>
 
-      {chromeVisible && (
+      {isMobileShell && (
+        <MobileReaderChrome
+          lang={lang}
+          book={activeBook}
+          chapterTitle={`Sayfa ${currentPage} / ${numPages}`}
+          settings={settings}
+          chromeVisible={chromeVisible}
+          isPdf
+          pdfZoom={zoom}
+          onChangePdfZoom={setZoom}
+          currentPage={currentPage}
+          totalPages={numPages}
+          isBookmarked={isCurrentBookmarked}
+          canHistoryBack={false}
+          canHistoryForward={false}
+          ttsState={ttsState}
+          ttsSubtitle={ttsActiveVoice || `Sayfa ${currentPage}`}
+          teleprompterOpen={teleprompterOpen}
+          onCloseBook={() => {
+            persistPageNow(currentPage, numPages);
+            setActiveView("library");
+          }}
+          onToggleBookmark={handleToggleBookmark}
+          onOpenPanel={(p) => setSidePanel(p === "notes" || p === "search" ? "bookmarks" : p)}
+          onPrevPage={() => goToPage(currentPage - (isTwoPage ? 2 : 1))}
+          onNextPage={() => goToPage(currentPage + (isTwoPage ? 2 : 1))}
+          onPrevChapter={() => goToPage(1)}
+          onNextChapter={() => goToPage(numPages)}
+          onHistoryBack={() => {}}
+          onHistoryForward={() => {}}
+          onJumpToPage={goToPage}
+          onUpdateSettings={updateSettings}
+          onOpenTeleprompter={() => {
+            setTeleprompterOpen(true);
+            if (ttsState === "idle") void handleSpeakPdfPage();
+          }}
+          onTtsPlayPause={() => {
+            if (ttsState === "playing") pauseTts();
+            else if (ttsState === "paused") void resumeTts();
+            else void handleSpeakPdfPage();
+          }}
+          onTtsPrev={() => void prevTtsChunk()}
+          onTtsNext={() => void nextTtsChunk()}
+          onTtsStop={stopTts}
+        />
+      )}
+
+      {!isMobileShell && chromeVisible && (
         <div className="tts-bar" role="region" aria-label={translate(lang, "ttsTitle")}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
             <Volume2 size={16} />
@@ -650,9 +720,25 @@ export function PdfReaderView() {
               <Square size={14} />
               {translate(lang, "ttsStop")}
             </button>
+            <button
+              type="button"
+              onClick={() => setTeleprompterOpen(true)}
+              data-testid="open-teleprompter-btn"
+            >
+              <AudioLines size={14} />
+              Teleprompter / Sesler
+            </button>
           </div>
         </div>
       )}
+
+      <TtsTeleprompterModal
+        open={teleprompterOpen}
+        onClose={() => setTeleprompterOpen(false)}
+        onPrevChapter={() => goToPage(currentPage - 1)}
+        onNextChapter={() => goToPage(currentPage + 1)}
+        onStartFromVisualPage={() => void handleSpeakPdfPage()}
+      />
     </div>
   );
 }

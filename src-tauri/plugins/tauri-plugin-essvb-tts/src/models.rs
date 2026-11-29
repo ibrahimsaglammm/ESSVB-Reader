@@ -10,10 +10,28 @@ pub struct MobileTtsInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MobileVoiceDto {
+    pub id: String,
+    pub name: String,
+    pub lang: String,
+    pub offline: bool,
+    pub quality: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileVoiceListResponse {
+    pub voices: Vec<MobileVoiceDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SpeakChunkRequest {
     pub text: String,
     pub rate: f32,
     pub lang: String,
+    #[serde(default)]
+    pub voice_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,6 +39,8 @@ pub struct SpeakChunkRequest {
 pub struct SpeakChunkResponse {
     pub status: String,
     pub voice_name: String,
+    #[serde(default)]
+    pub char_offset: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

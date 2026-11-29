@@ -197,6 +197,7 @@ export function buildReaderIframeCss(
       font-size: ${settings.fontSizePx}px !important;
       line-height: ${settings.lineHeight} !important;
       text-align: ${settings.textAlign} !important;
+      -webkit-touch-callout: none !important;
     }
     ${layoutCss}
     img, svg, pre, table { max-width: 100%; break-inside: avoid; }

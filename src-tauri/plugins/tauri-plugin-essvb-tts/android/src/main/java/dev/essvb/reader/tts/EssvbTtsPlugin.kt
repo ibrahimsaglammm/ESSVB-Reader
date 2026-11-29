@@ -1,8 +1,15 @@
 package dev.essvb.reader.tts
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -22,14 +29,17 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 @InvokeArg
@@ -37,6 +47,7 @@ class SpeakChunkArgs {
     var text: String = ""
     var rate: Float = 1.0f
     var lang: String = "tr"
+    var voiceId: String = ""
 }
 
 @InvokeArg
@@ -57,7 +68,12 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingInvoke = AtomicReference<Invoke?>(null)
     private val ttsReady = AtomicBoolean(false)
+    private val lastRangeStart = AtomicInteger(0)
+    private val initInProgress = AtomicBoolean(false)
     private var initLatch = CountDownLatch(1)
+    private var webViewRef: WeakReference<WebView>? = null
+    private var noisyReceiverRegistered = false
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     @Volatile
     private var tts: TextToSpeech? = null
@@ -68,8 +84,28 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
     @Volatile
     private var mediaSession: MediaSessionCompat? = null
 
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                emitMediaActionToJs("pause")
+            }
+        }
+    }
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                emitMediaActionToJs("pause")
+            }
+        }
+    }
+
     override fun load(webView: WebView) {
         super.load(webView)
+        webViewRef = WeakReference(webView)
+        EssvbTtsService.actionHandler = { action -> emitMediaActionToJs(action) }
         mainHandler.post {
             val contentView = activity.findViewById<View>(android.R.id.content) ?: return@post
             ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, insets ->
@@ -81,18 +117,115 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
             }
             ViewCompat.requestApplyInsets(contentView)
         }
+        if (!noisyReceiverRegistered) {
+            runCatching {
+                val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    activity.registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    activity.registerReceiver(noisyReceiver, filter)
+                }
+                noisyReceiverRegistered = true
+            }
+        }
+        startInitAsync("tr")
     }
 
-    private fun resolvePendingAsStopped() {
+    private fun emitMediaActionToJs(action: String) {
+        val safeAction = action.replace(Regex("[^a-z]"), "")
+        if (safeAction.isEmpty()) return
+        mainHandler.post {
+            val wv = webViewRef?.get() ?: return@post
+            wv.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('essvb-media-action',{detail:'$safeAction'}));",
+                null
+            )
+        }
+    }
+
+    private fun ensureMediaSession(): MediaSessionCompat {
+        mediaSession?.let { return it }
+        val session = MediaSessionCompat(activity.applicationContext, "EssvbTts").apply {
+            setCallback(object : MediaSessionCompat.Callback() {
+                override fun onPlay() {
+                    emitMediaActionToJs("play")
+                }
+
+                override fun onPause() {
+                    emitMediaActionToJs("pause")
+                }
+
+                override fun onSkipToNext() {
+                    emitMediaActionToJs("next")
+                }
+
+                override fun onSkipToPrevious() {
+                    emitMediaActionToJs("prev")
+                }
+
+                override fun onStop() {
+                    emitMediaActionToJs("stop")
+                }
+            })
+        }
+        mediaSession = session
+        EssvbTtsService.mediaSessionToken = session.sessionToken
+        return session
+    }
+
+    private fun requestAudioFocus() {
+        val mgr = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(audioFocusListener, mainHandler)
+                .build()
+                .also { audioFocusRequest = it }
+            runCatching { mgr.requestAudioFocus(req) }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching {
+                mgr.requestAudioFocus(
+                    audioFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val mgr = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { req -> runCatching { mgr.abandonAudioFocusRequest(req) } }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching { mgr.abandonAudioFocus(audioFocusListener) }
+        }
+    }
+
+    private fun resolvePending(status: String, charOffset: Int = 0) {
         val prev = pendingInvoke.getAndSet(null) ?: return
         val res = JSObject()
-        res.put("status", "stopped")
+        res.put("status", status)
         res.put("voiceName", activeVoiceLabel)
+        res.put("charOffset", charOffset)
         prev.resolve(res)
     }
 
-    private fun pickTurkishOfflineVoice(engine: TextToSpeech, langTag: String): Voice? {
+    private fun pickVoice(engine: TextToSpeech, langTag: String, requestedId: String): Voice? {
         val voices = runCatching { engine.voices }.getOrNull() ?: return null
+        if (requestedId.isNotBlank()) {
+            voices.firstOrNull { it.name == requestedId }?.let { chosen ->
+                return chosen
+            }
+        }
         val targetPrefix = if (langTag.lowercase(Locale.ROOT).startsWith("en")) "en" else "tr"
         return voices
             .filter { v ->
@@ -106,13 +239,20 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
             .firstOrNull()
     }
 
-    private fun ensureInitialized(langTag: String): TextToSpeech? {
-        tts?.let { existing ->
-            if (ttsReady.get()) return existing
-        }
+    private fun formatVoiceLabel(voice: Voice): String {
+        val tag = voice.locale.toLanguageTag()
+        val offlineTag = if (voice.isNetworkConnectionRequired) "Ağ" else "Çevrimdışı"
+        return "${voice.name} ($tag · $offlineTag)"
+    }
 
+    private fun startInitAsync(langTag: String): CountDownLatch {
         synchronized(this) {
-            if (tts != null && ttsReady.get()) return tts
+            if (tts != null && ttsReady.get()) {
+                return initLatch
+            }
+            if (!initInProgress.compareAndSet(false, true)) {
+                return initLatch
+            }
             initLatch = CountDownLatch(1)
             val created = AtomicReference<TextToSpeech?>(null)
             mainHandler.post {
@@ -135,23 +275,30 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
                             } else {
                                 activeVoiceLabel = "Android TTS (${Locale.getDefault().displayLanguage})"
                             }
-                            pickTurkishOfflineVoice(instance, langTag)?.let { offlineVoice ->
+                            pickVoice(instance, langTag, "")?.let { offlineVoice ->
                                 instance.voice = offlineVoice
-                                activeVoiceLabel = "Android Offline (${offlineVoice.locale.toLanguageTag()})"
+                                activeVoiceLabel = "Android Çevrimdışı (${offlineVoice.locale.toLanguageTag()})"
                             }
                             instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                                override fun onStart(utteranceId: String?) {}
+                                override fun onStart(utteranceId: String?) {
+                                    lastRangeStart.set(0)
+                                }
+
+                                override fun onRangeStart(
+                                    utteranceId: String?,
+                                    start: Int,
+                                    end: Int,
+                                    frame: Int
+                                ) {
+                                    lastRangeStart.set(start.coerceAtLeast(0))
+                                }
 
                                 override fun onDone(utteranceId: String?) {
-                                    val inv = pendingInvoke.getAndSet(null) ?: return
-                                    val res = JSObject()
-                                    res.put("status", "done")
-                                    res.put("voiceName", activeVoiceLabel)
-                                    inv.resolve(res)
+                                    resolvePending("done", 0)
                                 }
 
                                 override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                                    resolvePendingAsStopped()
+                                    resolvePending("stopped", lastRangeStart.get())
                                 }
 
                                 @Deprecated("Deprecated in Android API 21")
@@ -168,14 +315,22 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
                             ttsReady.set(true)
                         }
                     }
+                    initInProgress.set(false)
                     initLatch.countDown()
                 }
                 created.set(engine)
                 tts = engine
             }
+            return initLatch
         }
+    }
 
-        initLatch.await(4, TimeUnit.SECONDS)
+    private fun ensureInitialized(langTag: String): TextToSpeech? {
+        tts?.let { existing ->
+            if (ttsReady.get()) return existing
+        }
+        val latch = startInitAsync(langTag)
+        latch.await(8, TimeUnit.SECONDS)
         return if (ttsReady.get()) tts else null
     }
 
@@ -190,6 +345,61 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun list_voices(invoke: Invoke) {
+        val engine = ensureInitialized("tr")
+        val arr = JSArray()
+        if (engine != null) {
+            val voices = runCatching { engine.voices }.getOrNull().orEmpty()
+            voices
+                .filter { v ->
+                    val lang = v.locale.language.lowercase(Locale.ROOT)
+                    lang == "tr" || lang == "en"
+                }
+                .sortedWith(
+                    compareByDescending<Voice> { it.locale.language.equals("tr", true) }
+                        .thenBy { it.isNetworkConnectionRequired }
+                        .thenByDescending { it.quality }
+                )
+                .forEach { v ->
+                    val qualityLabel = when {
+                        v.quality >= Voice.QUALITY_VERY_HIGH -> "Yüksek Kalite"
+                        v.quality >= Voice.QUALITY_HIGH -> "İyi Kalite"
+                        else -> "Standart"
+                    }
+                    val obj = JSObject()
+                    obj.put("id", v.name)
+                    obj.put("name", formatVoiceLabel(v))
+                    obj.put("lang", v.locale.toLanguageTag())
+                    obj.put("offline", !v.isNetworkConnectionRequired)
+                    obj.put("quality", qualityLabel)
+                    arr.put(obj)
+                }
+        }
+        val res = JSObject()
+        res.put("voices", arr)
+        invoke.resolve(res)
+    }
+
+    @Command
+    fun open_tts_settings(invoke: Invoke) {
+        mainHandler.post {
+            val installIntent = Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val launched = runCatching { activity.startActivity(installIntent) }.isSuccess
+            if (!launched) {
+                runCatching {
+                    val sysIntent = Intent("com.android.settings.TTS_SETTINGS").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    activity.startActivity(sysIntent)
+                }
+            }
+        }
+        invoke.resolve()
+    }
+
+    @Command
     fun speak_chunk(invoke: Invoke) {
         val args = invoke.parseArgs(SpeakChunkArgs::class.java)
         val trimmed = args.text.trim()
@@ -197,6 +407,7 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
             val res = JSObject()
             res.put("status", "done")
             res.put("voiceName", activeVoiceLabel)
+            res.put("charOffset", 0)
             invoke.resolve(res)
             return
         }
@@ -207,16 +418,21 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
-        resolvePendingAsStopped()
+        resolvePending("stopped", 0)
+        lastRangeStart.set(0)
         pendingInvoke.set(invoke)
+        requestAudioFocus()
 
-        val safeRate = args.rate.coerceIn(0.5f, 2.0f)
+        val safeRate = args.rate.coerceIn(0.5f, 2.5f)
         val utteranceId = "essvb-${System.currentTimeMillis()}"
         mainHandler.post {
-            pickTurkishOfflineVoice(engine, args.lang)?.let { engine.voice = it }
+            pickVoice(engine, args.lang, args.voiceId)?.let { selectedVoice ->
+                engine.voice = selectedVoice
+                activeVoiceLabel = formatVoiceLabel(selectedVoice)
+            }
             engine.setSpeechRate(safeRate)
             val params = Bundle()
-            params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, android.media.AudioManager.STREAM_MUSIC)
+            params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
             val rc = engine.speak(trimmed, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
             if (rc != TextToSpeech.SUCCESS) {
                 val inv = pendingInvoke.getAndSet(null)
@@ -227,15 +443,17 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun pause(invoke: Invoke) {
+        val pausedOffset = lastRangeStart.get()
         mainHandler.post {
             tts?.stop()
-            resolvePendingAsStopped()
+            resolvePending("paused", pausedOffset)
         }
         invoke.resolve()
     }
 
     @Command
     fun resume(invoke: Invoke) {
+        requestAudioFocus()
         invoke.resolve()
     }
 
@@ -243,7 +461,9 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
     fun stop(invoke: Invoke) {
         mainHandler.post {
             tts?.stop()
-            resolvePendingAsStopped()
+            resolvePending("stopped", 0)
+            abandonAudioFocus()
+            EssvbTtsService.stopPlaybackService(activity.applicationContext)
         }
         invoke.resolve()
     }
@@ -252,9 +472,7 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
     fun update_now_playing(invoke: Invoke) {
         val args = invoke.parseArgs(NowPlayingArgs::class.java)
         mainHandler.post {
-            val session = mediaSession ?: MediaSessionCompat(activity.applicationContext, "EssvbTts").also {
-                mediaSession = it
-            }
+            val session = ensureMediaSession()
             val meta = MediaMetadataCompat.Builder()
                 .putString(MediaMetadataCompat.METADATA_KEY_TITLE, args.title.ifBlank { "ESSVB-Reader" })
                 .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, args.author.ifBlank { "Sesli Okuma" })
@@ -263,11 +481,28 @@ class EssvbTtsPlugin(private val activity: Activity) : Plugin(activity) {
             session.setMetadata(meta)
             val stateCode = if (args.playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
             val state = PlaybackStateCompat.Builder()
-                .setActions(PlaybackStateCompat.ACTION_PLAY or PlaybackStateCompat.ACTION_PAUSE or PlaybackStateCompat.ACTION_STOP)
+                .setActions(
+                    PlaybackStateCompat.ACTION_PLAY or
+                        PlaybackStateCompat.ACTION_PAUSE or
+                        PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                        PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                        PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                        PlaybackStateCompat.ACTION_STOP
+                )
                 .setState(stateCode, 0L, 1.0f)
                 .build()
             session.setPlaybackState(state)
             session.isActive = args.playing
+
+            if (args.playing || args.title.isNotBlank()) {
+                EssvbTtsService.startOrUpdate(
+                    activity.applicationContext,
+                    args.title,
+                    args.author,
+                    args.chapter,
+                    args.playing
+                )
+            }
         }
         invoke.resolve()
     }

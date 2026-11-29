@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { getApiBridge } from "../services/tauriBridge";
+import { getApiBridge, isMobileDevice } from "../services/tauriBridge";
 import { TtsQueueController } from "../services/ttsQueue";
 import { applyThemeToDocument, buildReaderIframeCss, resolvePalette } from "../themes/presets";
 import { computeTtsGlobalPage, resolveGlobalPageTarget } from "../utils/pagination";
@@ -14,6 +14,7 @@ import type {
   BookmarkDto,
   ChapterContent,
   CreateAnnotationInput,
+  OfflineVoicePackInfo,
   ReadingStatus,
   ShelfDto,
   TextAssistRequest,
@@ -22,6 +23,7 @@ import type {
   TocItem,
   TtsCacheStats,
   TtsProviderStatus,
+  TtsVoiceInfo,
   UpdateApplyResult,
   UpdateAssetInfo,
   UpdateCheckResult,
@@ -61,8 +63,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   showCoverThumbnails: false,
   ttsProvider: "local",
   ttsRate: 1.0,
-  ttsCacheMaxMb: 50,
+  ttsCacheMaxMb: 150,
   linuxPiperModelPath: "",
+  edgeVoice: "tr-TR-EmelNeural",
+  localVoiceId: "",
+  piperVoiceId: "tr_TR-fahrettin-medium",
+  ttsHybridFallback: true,
+  teleprompterFontScale: 1.0,
   ollamaUrl: "http://127.0.0.1:11434",
   ollamaModel: "",
   geminiTtsEnabled: false,
@@ -120,6 +127,14 @@ interface AppStore {
   ttsBaseCharOffset: number;
   ttsFollowStream: boolean;
   ttsCacheStats: TtsCacheStats | null;
+  teleprompterOpen: boolean;
+  ttsSleepTimerEndsAt: number | null;
+  ttsSleepEndOfChapter: boolean;
+  ttsLoopRange: { start: number; end: number } | null;
+  ttsVoices: TtsVoiceInfo[];
+  offlineVoicePacks: OfflineVoicePackInfo[];
+  ttsDownloadingPackId: string | null;
+  ttsPrefetchingChapter: boolean;
   mobileTtsAvailable: boolean;
   mobileTtsVoiceName: string;
   ollamaModels: string[];
@@ -251,9 +266,20 @@ interface AppStore {
   stopTts: () => void;
   prevTtsChunk: () => Promise<void>;
   nextTtsChunk: () => Promise<void>;
+  jumpTtsToChunk: (index: number) => Promise<void>;
+  setTeleprompterOpen: (open: boolean) => void;
+  setTtsSleepTimer: (minutes: number | null, endOfChapter?: boolean) => void;
+  cycleTtsAbLoop: () => void;
+  refreshVoicesAndPacks: () => Promise<void>;
+  downloadOfflineVoicePack: (voiceId: string) => Promise<void>;
+  deleteOfflineVoicePack: (voiceId: string) => Promise<void>;
+  prefetchCurrentChapterAudio: () => Promise<void>;
+  openMobileTtsSettings: () => Promise<void>;
 }
 
 let ttsController: TtsQueueController | null = null;
+let sleepTimerIntervalId: number | null = null;
+let mediaActionListenerBound = false;
 
 function extractErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -270,13 +296,25 @@ export const useAppStore = create<AppStore>((set, get) => {
         synthesize: async (text, rate) => {
           return getApiBridge().synthesizeTtsChunk(text, rate);
         },
+        synthesizeOfflineFallback: async (text, rate) => {
+          return getApiBridge().synthesizeLocalOffline(text, rate);
+        },
+        canHybridFallback: () => {
+          const st = get();
+          return st.settings.ttsHybridFallback && st.settings.ttsProvider === "edge";
+        },
         shouldUseDirect: () => {
           const st = get();
-          return st.settings.ttsProvider === "local" && st.mobileTtsAvailable;
+          return st.settings.ttsProvider === "local" && (st.mobileTtsAvailable || isMobileDevice());
         },
         speakDirect: async (text, rate) => {
           const st = get();
-          return getApiBridge().mobileTtsSpeakChunk(text, rate, st.settings.language);
+          return getApiBridge().mobileTtsSpeakChunk(
+            text,
+            rate,
+            st.settings.language,
+            st.settings.localVoiceId,
+          );
         },
         pauseDirect: async () => getApiBridge().mobileTtsPause(),
         resumeDirect: async () => getApiBridge().mobileTtsResume(),
@@ -289,7 +327,7 @@ export const useAppStore = create<AppStore>((set, get) => {
             ttsActiveVoice: resp.voiceName || st.mobileTtsVoiceName,
             ttsError: null,
           });
-          if (st.mobileTtsAvailable && st.activeBook) {
+          if ((st.mobileTtsAvailable || isMobileDevice()) && st.activeBook) {
             void getApiBridge()
               .mobileTtsUpdateNowPlaying(
                 st.activeBook.title,
@@ -317,6 +355,17 @@ export const useAppStore = create<AppStore>((set, get) => {
         },
         onComplete: () => {
           const st = get();
+          if (st.ttsSleepEndOfChapter) {
+            set({
+              ttsSleepEndOfChapter: false,
+              ttsSleepTimerEndsAt: null,
+              ttsState: "idle",
+              ttsActiveChunk: null,
+              ttsLoopRange: null,
+            });
+            get().showToast("info", "Bölüm sonu uyku zamanlayıcısı tamamlandı.");
+            return;
+          }
           if (
             st.ttsFollowStream &&
             st.ttsBookId &&
@@ -391,6 +440,14 @@ export const useAppStore = create<AppStore>((set, get) => {
     ttsBaseCharOffset: 0,
     ttsFollowStream: false,
     ttsCacheStats: null,
+    teleprompterOpen: false,
+    ttsSleepTimerEndsAt: null,
+    ttsSleepEndOfChapter: false,
+    ttsLoopRange: null,
+    ttsVoices: [],
+    offlineVoicePacks: [],
+    ttsDownloadingPackId: null,
+    ttsPrefetchingChapter: false,
     mobileTtsAvailable: false,
     mobileTtsVoiceName: "",
     ollamaModels: [],
@@ -432,6 +489,40 @@ export const useAppStore = create<AppStore>((set, get) => {
         await get().refreshLibrary();
         await get().loadGlobalAnnotations();
         await get().refreshTtsStatuses();
+        await get().refreshVoicesAndPacks();
+
+        if (!mediaActionListenerBound && typeof window !== "undefined") {
+          mediaActionListenerBound = true;
+          window.addEventListener("essvb-media-action", (ev: Event) => {
+            const action = (ev as CustomEvent<string>).detail;
+            const st = get();
+            if (action === "play") {
+              if (st.ttsState === "paused") {
+                void st.resumeTts();
+              } else if (st.ttsState === "idle" && st.activeBook) {
+                void st.resumeOrStartTtsFromSaved();
+              }
+            } else if (action === "pause") {
+              if (st.ttsState === "playing") {
+                st.pauseTts();
+              }
+            } else if (action === "toggle") {
+              if (st.ttsState === "playing") {
+                st.pauseTts();
+              } else if (st.ttsState === "paused") {
+                void st.resumeTts();
+              } else if (st.activeBook) {
+                void st.resumeOrStartTtsFromSaved();
+              }
+            } else if (action === "next") {
+              void st.nextTtsChunk();
+            } else if (action === "prev") {
+              void st.prevTtsChunk();
+            } else if (action === "stop") {
+              st.stopTts();
+            }
+          });
+        }
 
         const urlBookId =
           typeof window !== "undefined"
@@ -1010,6 +1101,14 @@ export const useAppStore = create<AppStore>((set, get) => {
       set({ settings: saved });
       if (ttsController) {
         ttsController.setRate(saved.ttsRate);
+        if (
+          patch.ttsProvider !== undefined ||
+          patch.edgeVoice !== undefined ||
+          patch.localVoiceId !== undefined ||
+          patch.piperVoiceId !== undefined
+        ) {
+          ttsController.invalidatePrefetch();
+        }
       }
       if (get().activeBook && get().currentChapter) {
         const ch = get().currentChapter!;
@@ -1303,14 +1402,31 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     cancelGeminiSpeak: () => set({ ttsPendingConsentText: null }),
-    pauseTts: () => ensureTtsController().pause(),
+    pauseTts: () => {
+      ensureTtsController().pause();
+      const st = get();
+      if ((st.mobileTtsAvailable || isMobileDevice()) && st.activeBook) {
+        void getApiBridge()
+          .mobileTtsUpdateNowPlaying(
+            st.activeBook.title,
+            st.activeBook.author,
+            st.currentChapter?.title ?? "",
+            false,
+          )
+          .catch(() => undefined);
+      }
+    },
     resumeTts: async () => ensureTtsController().resume(),
     stopTts: () => {
+      if (sleepTimerIntervalId !== null && typeof window !== "undefined") {
+        window.clearInterval(sleepTimerIntervalId);
+        sleepTimerIntervalId = null;
+      }
       if (ttsController) {
         ttsController.stop();
       }
       const st = get();
-      if (st.mobileTtsAvailable && st.activeBook) {
+      if ((st.mobileTtsAvailable || isMobileDevice()) && st.activeBook) {
         void getApiBridge()
           .mobileTtsUpdateNowPlaying(
             st.activeBook.title,
@@ -1326,9 +1442,150 @@ export const useAppStore = create<AppStore>((set, get) => {
         ttsChunks: [],
         ttsChunkIndex: 0,
         ttsFollowStream: false,
+        ttsLoopRange: null,
+        ttsSleepTimerEndsAt: null,
+        ttsSleepEndOfChapter: false,
       });
     },
     prevTtsChunk: async () => ensureTtsController().prev(),
     nextTtsChunk: async () => ensureTtsController().next(),
+    jumpTtsToChunk: async (index) => {
+      await ensureTtsController().jumpToIndex(index);
+    },
+    setTeleprompterOpen: (open) => set({ teleprompterOpen: open }),
+    setTtsSleepTimer: (minutes, endOfChapter = false) => {
+      if (sleepTimerIntervalId !== null && typeof window !== "undefined") {
+        window.clearInterval(sleepTimerIntervalId);
+        sleepTimerIntervalId = null;
+      }
+      if (endOfChapter) {
+        set({ ttsSleepTimerEndsAt: null, ttsSleepEndOfChapter: true });
+        get().showToast("info", "Uyku zamanlayıcısı: Bölüm sonunda durdurulacak.");
+        return;
+      }
+      if (!minutes || minutes <= 0) {
+        set({ ttsSleepTimerEndsAt: null, ttsSleepEndOfChapter: false });
+        return;
+      }
+      const endsAt = Date.now() + minutes * 60_000;
+      set({ ttsSleepTimerEndsAt: endsAt, ttsSleepEndOfChapter: false });
+      get().showToast("info", `Uyku zamanlayıcısı: ${minutes} dakika ayarlandı.`);
+      if (typeof window !== "undefined") {
+        sleepTimerIntervalId = window.setInterval(() => {
+          const target = get().ttsSleepTimerEndsAt;
+          if (!target) {
+            if (sleepTimerIntervalId !== null) {
+              window.clearInterval(sleepTimerIntervalId);
+              sleepTimerIntervalId = null;
+            }
+            return;
+          }
+          if (Date.now() >= target) {
+            if (sleepTimerIntervalId !== null) {
+              window.clearInterval(sleepTimerIntervalId);
+              sleepTimerIntervalId = null;
+            }
+            set({ ttsSleepTimerEndsAt: null });
+            if (get().ttsState === "playing") {
+              get().pauseTts();
+            }
+            get().showToast("info", "Uyku zamanlayıcısı doldu, sesli okuma duraklatıldı.");
+          }
+        }, 1000);
+      }
+    },
+    cycleTtsAbLoop: () => {
+      const st = get();
+      const idx = st.ttsChunkIndex;
+      const ctrl = ensureTtsController();
+      if (!st.ttsLoopRange) {
+        const range = { start: idx, end: idx };
+        ctrl.setLoopRange(range);
+        set({ ttsLoopRange: range });
+        get().showToast("info", `A-B Tekrar başlangıcı (A): Cümle ${idx + 1}`);
+      } else if (st.ttsLoopRange.start === st.ttsLoopRange.end && idx > st.ttsLoopRange.start) {
+        const range = { start: st.ttsLoopRange.start, end: idx };
+        ctrl.setLoopRange(range);
+        set({ ttsLoopRange: range });
+        get().showToast("info", `A-B Tekrar aktif: Cümle ${range.start + 1} - ${range.end + 1}`);
+      } else {
+        ctrl.setLoopRange(null);
+        set({ ttsLoopRange: null });
+        get().showToast("info", "A-B Tekrar kapatıldı.");
+      }
+    },
+    refreshVoicesAndPacks: async () => {
+      const api = getApiBridge();
+      const [backendVoices, mobileVoices, packs] = await Promise.all([
+        api.listTtsVoices().catch(() => [] as TtsVoiceInfo[]),
+        api.mobileTtsListVoices().catch(() => []),
+        api.listOfflineVoicePacks().catch(() => [] as OfflineVoicePackInfo[]),
+      ]);
+      const convertedMobile: TtsVoiceInfo[] = mobileVoices.map((mv) => ({
+        id: mv.id,
+        name: mv.name,
+        lang: mv.lang,
+        provider: "local",
+        offline: mv.offline,
+        quality: mv.quality,
+        downloaded: mv.offline,
+      }));
+      set({
+        ttsVoices: [...backendVoices, ...convertedMobile],
+        offlineVoicePacks: packs,
+      });
+    },
+    downloadOfflineVoicePack: async (voiceId) => {
+      set({ ttsDownloadingPackId: voiceId });
+      try {
+        const pack = await getApiBridge().downloadOfflineVoicePack(voiceId, true);
+        await get().refreshVoicesAndPacks();
+        await get().refreshTtsStatuses();
+        get().showToast("success", `${pack.name} çevrimdışı ses paketi indirildi.`);
+      } catch (err) {
+        get().showToast("error", extractErrorMessage(err));
+      } finally {
+        set({ ttsDownloadingPackId: null });
+      }
+    },
+    deleteOfflineVoicePack: async (voiceId) => {
+      try {
+        await getApiBridge().deleteOfflineVoicePack(voiceId);
+        await get().refreshVoicesAndPacks();
+        await get().refreshTtsStatuses();
+        get().showToast("info", "Çevrimdışı ses paketi silindi.");
+      } catch (err) {
+        get().showToast("error", extractErrorMessage(err));
+      }
+    },
+    prefetchCurrentChapterAudio: async () => {
+      const book = get().activeBook;
+      const ch = get().currentChapter;
+      if (!book || !ch) return;
+      set({ ttsPrefetchingChapter: true });
+      try {
+        const res = await getApiBridge().prefetchTtsChapter(
+          book.id,
+          ch.spineIndex,
+          get().settings.ttsRate,
+        );
+        await get().refreshTtsStatuses();
+        get().showToast(
+          "success",
+          `Bölüm çevrimdışı önbelleğe alındı (${res.cachedChunks}/${res.totalChunks} cümle · ${res.voiceName}).`,
+        );
+      } catch (err) {
+        get().showToast("error", extractErrorMessage(err));
+      } finally {
+        set({ ttsPrefetchingChapter: false });
+      }
+    },
+    openMobileTtsSettings: async () => {
+      try {
+        await getApiBridge().mobileTtsOpenSettings();
+      } catch (err) {
+        get().showToast("error", extractErrorMessage(err));
+      }
+    },
   };
 });

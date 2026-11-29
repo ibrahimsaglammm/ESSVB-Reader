@@ -26,6 +26,26 @@ pub struct TtsSynthesisResponse {
     pub prepared_text: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsVoiceInfo {
+    pub id: String,
+    pub name: String,
+    pub lang: String,
+    pub provider: String,
+    pub offline: bool,
+    pub quality: String,
+    pub downloaded: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterPrefetchResult {
+    pub cached_chunks: usize,
+    pub total_chunks: usize,
+    pub voice_name: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct TtsRequest {
     pub text: String,

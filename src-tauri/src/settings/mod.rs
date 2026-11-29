@@ -45,6 +45,11 @@ pub struct AppSettings {
     pub tts_rate: f32,
     pub tts_cache_max_mb: u32,
     pub linux_piper_model_path: String,
+    pub edge_voice: String,
+    pub local_voice_id: String,
+    pub piper_voice_id: String,
+    pub tts_hybrid_fallback: bool,
+    pub teleprompter_font_scale: f32,
     pub ollama_url: String,
     pub ollama_model: String,
     pub gemini_tts_enabled: bool,
@@ -76,8 +81,13 @@ impl Default for AppSettings {
             show_cover_thumbnails: false,
             tts_provider: "local".to_string(),
             tts_rate: 1.0,
-            tts_cache_max_mb: 50,
+            tts_cache_max_mb: 150,
             linux_piper_model_path: String::new(),
+            edge_voice: "tr-TR-EmelNeural".to_string(),
+            local_voice_id: String::new(),
+            piper_voice_id: "tr_TR-fahrettin-medium".to_string(),
+            tts_hybrid_fallback: true,
+            teleprompter_font_scale: 1.0,
             ollama_url: "http://127.0.0.1:11434".to_string(),
             ollama_model: String::new(),
             gemini_tts_enabled: false,
@@ -123,11 +133,23 @@ impl AppSettings {
             _ => "left".to_string(),
         };
         self.tts_provider = match self.tts_provider.as_str() {
-            "ollama" | "gemini" => self.tts_provider,
+            "edge" | "piper" | "ollama" | "gemini" => self.tts_provider,
             _ => "local".to_string(),
         };
-        self.tts_rate = self.tts_rate.clamp(0.5, 2.0);
-        self.tts_cache_max_mb = self.tts_cache_max_mb.clamp(5, 500);
+        self.tts_rate = self.tts_rate.clamp(0.5, 2.5);
+        self.tts_cache_max_mb = self.tts_cache_max_mb.clamp(5, 2048);
+        self.edge_voice = match self.edge_voice.trim() {
+            "tr-TR-AhmetNeural" | "en-US-AvaNeural" | "en-US-AndrewNeural" => {
+                self.edge_voice.trim().to_string()
+            }
+            _ => "tr-TR-EmelNeural".to_string(),
+        };
+        self.local_voice_id = self.local_voice_id.trim().to_string();
+        self.piper_voice_id = match self.piper_voice_id.trim() {
+            "tr_TR-dfki-medium" | "tr_TR-fettah-medium" => self.piper_voice_id.trim().to_string(),
+            _ => "tr_TR-fahrettin-medium".to_string(),
+        };
+        self.teleprompter_font_scale = self.teleprompter_font_scale.clamp(0.8, 1.6);
         self.ollama_url = self.ollama_url.trim().to_string();
         if self.ollama_url.is_empty() {
             self.ollama_url = "http://127.0.0.1:11434".to_string();

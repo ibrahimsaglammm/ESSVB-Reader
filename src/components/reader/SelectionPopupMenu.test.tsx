@@ -21,8 +21,13 @@ const BASE_SETTINGS: AppSettings = {
   showCoverThumbnails: false,
   ttsProvider: "local",
   ttsRate: 1.0,
-  ttsCacheMaxMb: 50,
+  ttsCacheMaxMb: 150,
   linuxPiperModelPath: "",
+  edgeVoice: "tr-TR-EmelNeural",
+  localVoiceId: "",
+  piperVoiceId: "tr_TR-fahrettin-medium",
+  ttsHybridFallback: true,
+  teleprompterFontScale: 1.0,
   ollamaUrl: "http://127.0.0.1:11434",
   ollamaModel: "llama3.2",
   geminiTtsEnabled: false,
@@ -128,8 +133,46 @@ describe("SelectionPopupMenu", () => {
       expect(onSaveNote).toHaveBeenCalledWith("Önemli nokta", "green", "solid");
     });
 
-    // Styles and color swatches present
+    // Styles and vivid 5 color swatches present
     expect(screen.getByTestId("popup-style-wavy")).toBeInTheDocument();
-    expect(screen.getByTestId("popup-color-pink")).toBeInTheDocument();
+    for (const c of ["red", "yellow", "green", "purple", "turquoise"]) {
+      expect(screen.getByTestId(`popup-color-${c}`)).toBeInTheDocument();
+    }
+  });
+
+  it("renders mobile 2-tier dark pill layout with 8 touch buttons + Wrench tools", async () => {
+    render(
+      <SelectionPopupMenu
+        lang="tr"
+        settings={BASE_SETTINGS}
+        selectedText="Yapay zekâ ve bilinç."
+        rect={{ left: 190, top: 260, bottom: 300, containerWidth: 380, containerHeight: 760 }}
+        selectedColor="red"
+        selectedStyle="solid"
+        onSelectColor={vi.fn()}
+        onSelectStyle={vi.fn()}
+        onHighlight={vi.fn().mockResolvedValue(undefined)}
+        onSaveNote={vi.fn().mockResolvedValue(undefined)}
+        onCopy={vi.fn().mockResolvedValue(undefined)}
+        onSearchInBook={vi.fn().mockResolvedValue(undefined)}
+        onSearchWeb={vi.fn().mockResolvedValue(undefined)}
+        onOpenExternalUrl={vi.fn().mockResolvedValue(undefined)}
+        onSpeakSelected={vi.fn().mockResolvedValue(undefined)}
+        onReadFromHere={vi.fn().mockResolvedValue(undefined)}
+        onAssistText={vi.fn().mockResolvedValue({
+          providerUsed: "ollama",
+          model: "llama3.2",
+          result: "Yanıt",
+        })}
+        onOpenSettings={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("popup-btn-tools")).toBeInTheDocument();
+    expect(screen.getByTestId("popup-color-turquoise")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("popup-btn-tools"));
+    expect(screen.getByTestId("popup-subpanel-tools")).toBeInTheDocument();
+    expect(screen.getByTestId("popup-btn-ask-ai")).toBeInTheDocument();
   });
 });
